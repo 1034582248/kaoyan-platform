@@ -1,0 +1,83 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: kaoyan-platform
+  datasource:
+    # 默认使用 H2 本地文件数据库：零配置即可运行，数据保存在 ./data/kaoyan.mv.db
+    driver-class-name: org.h2.Driver
+    url: jdbc:h2:file:./data/kaoyan;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=YEAR
+    username: sa
+    password: ""
+  sql:
+    init:
+      # 关闭 Spring 的自动 SQL 初始化（它会探测 classpath 下的 schema.sql/data.sql 并每次启动执行）。
+      # 建表与种子导入改由 SeedDataInitializer 接管：
+      #   schema.sql 幂等，每次启动执行；data.sql 只在空库首次启动导入一次，不会覆盖管理端的修改。
+      mode: never
+      encoding: UTF-8
+  servlet:
+    multipart:
+      # Excel 批量导入上限（默认 1MB 会让真实数据量的导入直接 500）
+      max-file-size: 20MB
+      max-request-size: 20MB
+  h2:
+    console:
+      # 默认关闭：控制台以 sa/空密码登录即可拿到整库，不能随默认配置一起放行。
+      # 本地调试需要时设置环境变量 KAOYAN_H2_CONSOLE=true（SecurityConfig 会同步放行 /h2-console/**）。
+      enabled: ${KAOYAN_H2_CONSOLE:false}
+      path: /h2-console
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    # 生产环境不要打印全量 SQL（StdOutImpl 会显著拖慢吞吐）
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+  global-config:
+    banner: false
+
+kaoyan:
+  seed:
+    # 是否在启动时自动建表（schema.sql，幂等）并在"空库首次启动"时导入 classpath:data.sql 种子数据。
+    # MySQL profile（application-mysql.yml）设为 false：建表与种子都由 db/init-mysql.sql 负责。
+    auto: true
+  jwt:
+    # 必须通过环境变量 KAOYAN_JWT_SECRET 提供；不再有默认值。
+    # 未配置或长度不足 32 字节时，JwtUtil 在启动阶段直接失败（避免仓库里的示例密钥被用于真实部署）。
+    secret: ${KAOYAN_JWT_SECRET:}
+    access-expire-hours: 2
+    refresh-expire-days: 7
+  admin:
+    # 初始管理员密码（首次启动创建 admin 时使用）。留空则随机生成并只在启动日志打印一次。
+    password: ${KAOYAN_ADMIN_PASSWORD:}
+  demo:
+    # 演示账号（demo/stu1~stu5）密码。留空则随机生成，可用管理员在"用户管理"中重置。
+    password: ${KAOYAN_DEMO_PASSWORD:}
+  cors:
+    allowed-origins: ${KAOYAN_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:80}
+  security:
+    login-max-fail: 5
+    login-lock-minutes: 10
+  recommend:
+    top-n: 10
+    ahp-alpha: 0.6
+    cf-beta: 0.2
+    score-tolerance: 120
+    level-step: 0.25
+    recent-years: 3
+    timeout-ms: 1500
+    cache-seconds: 300
+    record-keep: 200
+    calc-threads: 0        # 推荐计算线程数，0 = 自动（max(2, 核数/2)）
+    calc-queue-size: 32    # 推荐计算排队上限；队列满时直接降级为热门榜单，不在无界队列里堆积
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+logging:
+  level:
+    com.kaoyan: info

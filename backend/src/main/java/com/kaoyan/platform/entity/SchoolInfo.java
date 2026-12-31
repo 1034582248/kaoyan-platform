@@ -1,0 +1,23 @@
+package com.kaoyan.platform.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+/** 院校信息 */
+@Data
+@TableName("school_info")
+public class SchoolInfo {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private String name;
+    private String province;
+    private String city;
+    /** 985 / 211 / 双一流 / 普通 */
+    private String level;
+    private String type;
+    private String description;
+    /** 数据来源标注（如：研招网公开数据） */
+    private String dataSource;
+}

@@ -1,0 +1,264 @@
+package com.kaoyan.platform;
+
+import com.kaoyan.platform.common.BizException;
+import com.kaoyan.platform.dto.RecommendItem;
+import com.kaoyan.platform.dto.SchoolListItem;
+import com.kaoyan.platform.dto.SchoolDetailVO;
+import com.kaoyan.platform.entity.AdmissionData;
+import com.kaoyan.platform.entity.MajorEnrollment;
+import com.kaoyan.platform.service.AuthService;
+import com.kaoyan.platform.service.EnrollmentAdminService;
+import com.kaoyan.platform.service.EnrollmentExcelService;
+import com.kaoyan.platform.service.RecommendEvaluator;
+import com.kaoyan.platform.service.RecommendService;
+import com.kaoyan.platform.service.SchoolService;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.annotation.Transactional;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+import java.io.ByteArrayOutputStream;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 集成测试：使用内存 H2 + 种子数据，覆盖列表筛选口径、唯一性校验、推荐依据、登录锁定与离线评测。
+ */
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:kaoyan-test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;"
+                + "CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=YEAR;DB_CLOSE_DELAY=-1",
+        "kaoyan.jwt.secret=integration-test-secret-key-at-least-32-bytes",
+        "kaoyan.security.login-max-fail=3",
+        "kaoyan.security.login-lock-minutes=10"
+})
+@Transactional
+class KaoyanPlatformIntegrationTest {
+
+    @Autowired
+    private SchoolService schoolService;
+
+    @Autowired
+    private EnrollmentAdminService enrollmentAdminService;
+
+    @Autowired
+    private RecommendService recommendService;
+
+    @Autowired
+    private RecommendEvaluator recommendEvaluator;
+
+    @Autowired
+    private AuthService authService;
+
+    @Autowired
+    private com.kaoyan.platform.service.IntentService intentService;
+
+    @Autowired
+    private EnrollmentExcelService enrollmentExcelService;
+
+    @Test
+    @DisplayName("列表筛选：按初试科目 408 过滤时，展示的专业必须命中筛选条件，且分数线取最新年度")
+    void listFilterShowsMatchedMajorAndLatestLine() {
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, "408", null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
+
+        assertThat(records).isNotEmpty();
+        for (SchoolListItem row : records) {
+            assertThat(row.initialExam()).contains("408");
+        }
+
+        // 列表中的最新复试线应与详情页最新年度一致
+        SchoolListItem first = records.get(0);
+        SchoolDetailVO detail = schoolService.detail(first.id(), null);
+        SchoolDetailVO.EnrollmentVO matched = detail.getEnrollments().stream()
+                .filter(e -> e.getMajorCode().equals(first.majorCode()))
+                .findFirst().orElseThrow();
+        Integer latest = matched.getAdmissions().stream()
+                .max((a, b) -> a.getYear().compareTo(b.getYear()))
+                .map(AdmissionData::getScoreLine).orElse(null);
+        Integer latestYear = matched.getAdmissions().stream()
+                .map(AdmissionData::getYear)
+                .max(Integer::compareTo).orElse(null);
+        assertThat(first.latestScoreLine()).isEqualTo(latest);
+        assertThat(first.latestScoreYear()).isEqualTo(latestYear);
+    }
+
+    @Test
+    @DisplayName("分页在 SQL 侧完成：total 与实际记录数一致，且每页不超 pageSize")
+    void pagingIsConsistent() {
+        Map<String, Object> p1 = schoolService.page(1, 5, null, "北京", null, null, null, null, null);
+        Map<String, Object> p2 = schoolService.page(2, 5, null, "北京", null, null, null, null, null);
+        long total = ((Number) p1.get("total")).longValue();
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> r1 = (List<SchoolListItem>) p1.get("records");
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> r2 = (List<SchoolListItem>) p2.get("records");
+
+        assertThat(total).isGreaterThan(0);
+        assertThat(r1.size()).isLessThanOrEqualTo(5);
+        assertThat(r1.size() + r2.size()).isLessThanOrEqualTo((int) total);
+        assertThat(r1).allMatch(r -> "北京".equals(r.province()));
+    }
+
+    @Test
+    @DisplayName("招生记录唯一性：招生年度 + 培养单位 + 专业代码 重复时拒绝写入")
+    void duplicateEnrollmentRejected() {
+        MajorEnrollment form = new MajorEnrollment();
+        form.setYear(2026);
+        form.setSchoolId(1L);
+        form.setMajorCode("081200");
+        form.setMajorName("计算机科学与技术");
+        form.setInitialExam("408 计算机学科专业基础");
+
+        assertThatThrownBy(() -> enrollmentAdminService.create(form, "tester"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("已存在");
+    }
+
+    @Test
+    @DisplayName("推荐：输出 Top-N 及六类可解释依据，且未降级")
+    void recommendProducesReasons() {
+        Long userId = registerUser("rec_user", "rec12345");
+        saveIntent(userId);
+
+        List<RecommendItem> items = recommendService.recommend(userId);
+        assertThat(items).isNotEmpty();
+        assertThat(items.size()).isLessThanOrEqualTo(10);
+        for (RecommendItem item : items) {
+            assertThat(item.degraded()).isFalse();
+            assertThat(item.reasons()).hasSize(6);
+            assertThat(item.reasons().get(0)).contains("分数匹配");
+            assertThat(item.reasons().get(5)).contains("TOPSIS");
+            assertThat(item.score()).isBetween(0.0, 1.0);
+        }
+        // 排序应按综合评分倒序
+        for (int i = 1; i < items.size(); i++) {
+            assertThat(items.get(i - 1).score()).isGreaterThanOrEqualTo(items.get(i).score());
+        }
+    }
+
+    @Test
+    @DisplayName("推荐记录会落库，且可通过历史接口查询")
+    void recommendHistoryRecorded() {
+        Long userId = registerUser("his_user", "his12345");
+        saveIntent(userId);
+        recommendService.recommend(userId);
+
+        List<Map<String, Object>> history = recommendService.history(userId, 20);
+        assertThat(history).isNotEmpty();
+        assertThat((String) history.get(0).get("schoolName")).isNotBlank();
+        assertThat((List<?>) history.get(0).get("reasons")).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("离线评测：返回 Precision/Recall/NDCG/覆盖率/多样性，且消融实验有 4 组结果")
+    void evaluationAndAblation() {
+        Map<String, Object> metrics = recommendEvaluator.evaluate(5, true, true);
+        assertThat((Integer) metrics.get("samples")).isGreaterThan(0);
+        assertThat((Double) metrics.get("precisionAtK")).isBetween(0.0, 1.0);
+        assertThat((Double) metrics.get("ndcgAtK")).isBetween(0.0, 1.0);
+        assertThat((Double) metrics.get("coverage")).isBetween(0.0, 1.0);
+
+        Map<String, Object> ablation = recommendEvaluator.ablation(5);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) ablation.get("rows");
+        assertThat(rows).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("登录失败次数达到阈值后账号被临时锁定")
+    void loginLockAfterMaxFail() {
+        authService.register("lock_user", "lock1234", "锁定测试");
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> authService.login("lock_user", "wrong-pass"))
+                    .isInstanceOf(BizException.class);
+        }
+        assertThatThrownBy(() -> authService.login("lock_user", "lock1234"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("锁定");
+    }
+
+    @Test
+    @DisplayName("Excel 批量导入：合法行成功写入，非法行与重复行不阻断整批导入")
+    void excelImportHandlesValidAndInvalidRows() throws Exception {
+        byte[] xlsx;
+        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("考研信息");
+            String[] headers = {"招生年度", "培养单位", "专业代码", "专业名称", "初试科目",
+                    "复试科目", "考纲说明", "拟招生人数", "学费(元/年)", "数据来源"};
+            Row header = sheet.createRow(0);
+            for (int i = 0; i < headers.length; i++) {
+                header.createCell(i).setCellValue(headers[i]);
+            }
+            // 第 1 行：合法新记录
+            Row ok = sheet.createRow(1);
+            String[] valid = {"2027", "北京科技大学", "081200", "计算机科学与技术",
+                    "408 计算机学科专业基础", "548 计算机综合（上机）", "官方未公布", "45", "8000", "测试导入"};
+            for (int i = 0; i < valid.length; i++) {
+                ok.createCell(i).setCellValue(valid[i]);
+            }
+            // 第 2 行：年度非法
+            Row bad = sheet.createRow(2);
+            String[] invalid = {"1999", "北京科技大学", "081200", "计算机科学与技术", "408", "", "", "", "", ""};
+            for (int i = 0; i < invalid.length; i++) {
+                bad.createCell(i).setCellValue(invalid[i]);
+            }
+            // 第 3 行：院校不存在
+            Row unknown = sheet.createRow(3);
+            String[] noSchool = {"2027", "不存在的大学", "081200", "计算机科学与技术", "408", "", "", "", "", ""};
+            for (int i = 0; i < noSchool.length; i++) {
+                unknown.createCell(i).setCellValue(noSchool[i]);
+            }
+            wb.write(out);
+            xlsx = out.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "import.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx);
+        Map<String, Object> result = enrollmentExcelService.importExcel(file, "tester");
+
+        assertThat((Integer) result.get("total")).isEqualTo(3);
+        assertThat((Integer) result.get("success")).isEqualTo(1);
+        assertThat((Integer) result.get("failed")).isEqualTo(2);
+        @SuppressWarnings("unchecked")
+        List<String> failures = (List<String>) result.get("failures");
+        assertThat(failures).anyMatch(f -> f.contains("招生年度不合法"));
+        assertThat(failures).anyMatch(f -> f.contains("院校不存在"));
+
+        // 合法行确实已入库
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, "081200", null, 2027, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
+        assertThat(records).anyMatch(r -> "北京科技大学".equals(r.name()) && r.enrollYear() == 2027);
+    }
+
+    private Long registerUser(String username, String password) {
+        Map<String, Object> result = authService.register(username, password, username);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> user = (Map<String, Object>) result.get("user");
+        return ((Number) user.get("id")).longValue();
+    }
+
+    private void saveIntent(Long userId) {
+        com.kaoyan.platform.entity.UserIntent intent = new com.kaoyan.platform.entity.UserIntent();
+        intent.setUserId(userId);
+        intent.setMajorCode("081200");
+        intent.setMajorName("计算机科学与技术");
+        intent.setPredictScore(320);
+        intent.setTargetRegion("北京");
+        intent.setPreferLevel("211");
+        intent.setExpectExam("408 计算机学科专业基础");
+        intentService.save(userId, intent);
+    }
+
+}
