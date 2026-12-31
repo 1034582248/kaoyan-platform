@@ -1114,8 +1114,18 @@ MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,englis
 MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (639,246,2026,264,35,35,53,NULL,NULL);
 MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (640,247,2026,340,50,50,90,NULL,NULL);
 MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (641,248,2026,355,50,50,90,NULL,NULL);
-ALTER TABLE major_enrollment ALTER COLUMN id RESTART WITH 249;
-ALTER TABLE admission_data ALTER COLUMN id RESTART WITH 642;
+MERGE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) KEY(id) VALUES (249,2026,3,'0812J3','数据科学和信息技术','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；清华大学全球创新学院/智慧互联（全日制）；研究方向：2(不含推免)；复试科目以招生单位复试办法为准',2,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，取自清华大学官方2026复试基本分数线PDF，工学[08]学术学位口径）');
+MERGE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) KEY(id) VALUES (250,2026,105,'085400','电子信息','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术方向（全日制）；专业：32(不含推免)；复试科目以招生单位复试办法为准',32,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+MERGE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) KEY(id) VALUES (251,2026,69,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；人工智能学院/计算机技术（全日制）；专业：15(不含推免)；复试科目以招生单位复试办法为准',15,12000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取方案，院线）');
+MERGE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) KEY(id) VALUES (252,2026,77,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；研究生院科学岛分院（合肥物质院）/方向1（不区分研究所）（全日制）；研究方向：19(不含推免)；复试科目以招生单位复试办法为准',19,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+MERGE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) KEY(id) VALUES (253,2026,94,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机学院/计算机技术（全日制）；研究方向：4(不含推免)；复试科目以招生单位复试办法为准',4,10000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (658,249,2026,330,50,50,70,NULL,NULL);
+MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (659,250,2026,315,50,50,80,NULL,NULL);
+MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (660,251,2026,385,45,45,75,NULL,NULL);
+MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (661,252,2026,300,50,50,70,NULL,NULL);
+MERGE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) KEY(id) VALUES (662,253,2026,290,50,45,70,NULL,NULL);
+ALTER TABLE major_enrollment ALTER COLUMN id RESTART WITH 254;
+ALTER TABLE admission_data ALTER COLUMN id RESTART WITH 663;
 -- [14所示例院校真实数据替换 END]
 
 -- [14校报录比与自划线历年线 START]
