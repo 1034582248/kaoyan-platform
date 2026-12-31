@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS school_info (
     data_source VARCHAR(100) DEFAULT '研招网公开数据'
 );
 
+-- 全量化改造阶段一：扩为全门类专业目录（D1=A 专业行粒度）
+-- dwzymc 培养单位：研招网目录同一专业代码可分属多学院，纳入唯一键
+-- xxfs 学习方式：全日制/非全日制，研招网目录分行列出，纳入唯一键
 CREATE TABLE IF NOT EXISTS major_enrollment (
     id           BIGINT AUTO_INCREMENT PRIMARY KEY,
     year  INT NOT NULL,
@@ -35,12 +38,32 @@ CREATE TABLE IF NOT EXISTS major_enrollment (
     major_name   VARCHAR(60) NOT NULL,
     initial_exam VARCHAR(100) NOT NULL,
     retest_exam  VARCHAR(100),
-    retest_note  VARCHAR(200),
+    retest_note  VARCHAR(500),
     plan_num     INT,
     tuition      INT,
+    dwzymc       VARCHAR(60) NOT NULL DEFAULT '',
+    xxfs         VARCHAR(10)  NOT NULL DEFAULT '全日制',
+    mldm         VARCHAR(4),
+    mlmc         VARCHAR(30),
+    yjxkdm       VARCHAR(6),
+    yjxkmc       VARCHAR(50),
     data_source  VARCHAR(100) DEFAULT '研招网公开数据',
-    UNIQUE KEY uk_enrollment (year, school_id, major_code)
+    UNIQUE KEY uk_enrollment (year, school_id, major_code, dwzymc, xxfs)
 );
+
+-- （H2 存量库自迁移段已剥离：MySQL 空库建表即含新列，无需迁移）
+
+-- 门类回填：按专业代码前缀映射（幂等，仅补 NULL；存量计算机类行与历史补录行适用）
+UPDATE major_enrollment SET mldm='08', mlmc='工学' WHERE mldm IS NULL AND major_code LIKE '08%';
+UPDATE major_enrollment SET mldm='01', mlmc='哲学' WHERE mldm IS NULL AND major_code LIKE '01%';
+UPDATE major_enrollment SET mldm='03', mlmc='法学' WHERE mldm IS NULL AND major_code LIKE '03%';
+UPDATE major_enrollment SET mldm='04', mlmc='教育学' WHERE mldm IS NULL AND major_code LIKE '04%';
+UPDATE major_enrollment SET mldm='05', mlmc='文学' WHERE mldm IS NULL AND major_code LIKE '05%';
+UPDATE major_enrollment SET mldm='07', mlmc='理学' WHERE mldm IS NULL AND major_code LIKE '07%';
+UPDATE major_enrollment SET mldm='10', mlmc='医学' WHERE mldm IS NULL AND major_code LIKE '10%';
+UPDATE major_enrollment SET mldm='12', mlmc='管理学' WHERE mldm IS NULL AND major_code LIKE '12%';
+UPDATE major_enrollment SET mldm='13', mlmc='艺术学' WHERE mldm IS NULL AND major_code LIKE '13%';
+UPDATE major_enrollment SET mldm='14', mlmc='交叉学科' WHERE mldm IS NULL AND major_code LIKE '14%';
 
 CREATE TABLE IF NOT EXISTS admission_data (
     id            BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -118,10 +141,20 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_school ON majo
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_school');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 索引 idx_enrollment_school_year（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_school_year ON major_enrollment (school_id, year)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_school_year');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_enrollment_major（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_major ON major_enrollment (major_code)', 'SELECT 1')
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_major');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 索引 idx_enrollment_mldm（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_mldm ON major_enrollment (mldm)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_mldm');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_admission_enrollment（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_admission_enrollment ON admission_data (enrollment_id)', 'SELECT 1')
@@ -150,7 +183,7 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_log_time ON sys_operation
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 
--- 种子数据（公开数据口径；14 所示例院校已于 2027-01-01 替换为真实数据）。
+-- 种子数据（公开数据口径；初版含示例数据，14 所示例院校已于 2027-01-01 替换为真实数据，见文末 [14所示例院校真实数据替换 START]）。
 -- 执行时机：由 SeedDataInitializer 在"空库首次启动"时导入一次，之后重启不再执行，
 -- 因此不会覆盖管理员在管理端做出的修改（H2 的 MERGE INTO ... KEY(id) 是"存在即 UPDATE"语义，
 -- 一旦每次启动都跑，管理端改动会被静默回滚）。
@@ -171,9 +204,9 @@ INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type
 INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (13,'武汉理工大学','湖北','武汉','211','B','理工','建材交通汽车行业特色高校','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.whut.edu.cn/','http://gd.whut.edu.cn/');
 INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (14,'电子科技大学','四川','成都','985','A','理工','电子信息领域排头兵，计算机学科评估A类','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.uestc.edu.cn/','https://yz.uestc.edu.cn/');
 
--- 2026 年招生专业（示例数据：正式使用请以研招网当年简章为准；北科大口径与前期调研一致）
+-- 2026 年招生专业（id 1-18 为初版示例数据，已删除并替换：见文末 [14所示例院校真实数据替换 START]）
 
--- 近三年录取数据（enrollment_id 对应 2026 招生专业）
+-- 初版近三年录取数据（id 1-54 为示例数据，已删除并替换为真实数据，见文末）
 
 -- 资讯
 INSERT IGNORE INTO news_info (id,title,category,source,content,publish_time) VALUES (1,'2026 年全国硕士研究生招生考试报名时间公告','考试报名','研招网','2026 年全国硕士研究生招生考试网上预报名预计于 2025 年 9 月下旬进行，正式报名于 10 月进行。考生应在规定时间登录“中国研究生招生信息网”浏览报考须知，并按公告要求完成报名、网上确认与缴费。逾期不再补报。','2025-09-10 10:00:00');
@@ -190,7 +223,6 @@ INSERT IGNORE INTO news_info (id,title,category,source,content,publish_time) VAL
 INSERT IGNORE INTO news_info (id,title,category,source,content,publish_time) VALUES (11,'2026 年考研政治（思想政治理论）考试大纲发布','考试大纲','教育部教育考试院','2026 年全国硕士研究生招生考试思想政治理论考试大纲满分 100 分，考试时间 180 分钟，闭卷笔试。试卷内容结构：马克思主义基本原理约 22%、毛泽东思想和中国特色社会主义理论体系概论约 13%、习近平新时代中国特色社会主义思想概论约 22%、中国近现代史纲要约 15%、思想道德与法治约 15%、形势与政策以及当代世界经济与政治约 13%。题型结构：单项选择题 16 小题、每小题 1 分共 16 分，多项选择题 17 小题、每小题 2 分共 34 分，材料分析题 50 分。大纲保持总体稳定，进一步将习近平新时代中国特色社会主义思想有机融入各板块，新增中国式现代化、高质量发展、共同富裕等考点，突出理论联系实际与运用理论分析现实问题的能力；时政考查范围为 2025 年 1 月至 12 月国内国际重大时事。','2025-08-25 09:30:00');
 ALTER TABLE news_info AUTO_INCREMENT = 12;
 -- [2026 考研大纲资讯补录 END]
-
 
 -- 字典
 INSERT IGNORE INTO sys_dict (id,dict_type,dict_label,dict_value,sort) VALUES (1,'province','北京','北京',1);
@@ -341,6 +373,9 @@ INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type
 INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (135,'空军军医大学','陕西','西安','211',NULL,'军事','主管部门：空军；“211工程”“双一流”建设高校；研究生院。院校代码：92027。来源：中国研究生招生信息网院校库（2026-12-30 核验）；985/211 层次依据教育部官方名单；教育部名单原名“第四军医大学”；城市与院校类型：中国教育在线院校库（2026-12-30 核验）；主管部门依据各校章程/官方口径修正（2026-12-30 核验）','中国研究生招生信息网院校库 + 中国教育在线院校库（2026-12-30 核验）','https://www.fmmu.edu.cn/','https://www.fmmu.edu.cn/yjsy/index.htm');
 
 -- [招生目录补录 121 所 START]
+-- 新增 121 所院校招生专业目录与录取复试线（2026-12-30 补录）
+-- 招生专业：中国研究生招生信息网 2026 年硕士专业目录（每校取计算机类代表专业，若无则取目录首个专业）
+-- 复试线：非自划线院校取教育部 2024-2026 年全国硕士研究生招生考试考生进入复试的初试成绩基本要求（国家线，按门类与 A/B 区）；自划线院校未填
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (19,2026,15,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；深圳研究生院/不区分研究方向（全日制）；专业：25(不含推免)；复试科目以招生单位复试办法为准',25,8000,'中国研究生招生信息网2026专业目录（自划线院校，复试线待核验）');
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (20,2026,16,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；信息学院/计算机系统结构（全日制）；专业：19(不含推免)；复试科目以招生单位复试办法为准',19,8000,'中国研究生招生信息网2026专业目录（自划线院校，复试线待核验）');
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (21,2026,17,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院/计算机系统结构（全日制）；专业：34(不含推免)；复试科目以招生单位复试办法为准',34,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
@@ -1022,6 +1057,8 @@ INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_lin
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (528,223,2026,347,48,48,144,NULL,NULL);
 
 -- [自划线院校2026复试线 START]
+-- 29 所自划线院校 2026 年复试基本分数线（OCR 核读研招网 34 所自划线专栏官方图片；武大取自学校 PDF 与计算机学院复试细则）
+-- 校线口径：工学[08]用于 081200 等学术学位；电子信息[0854]用于 0854xx 专业学位；专业课单科取业务课一/业务课二较低值；院线由学院另行划定，可高于校线
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）' WHERE id IN (19);
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）' WHERE id IN (20);
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）' WHERE id IN (23,24);
@@ -1133,16 +1170,22 @@ UPDATE admission_data SET apply_num=25, actual_num=6 WHERE enrollment_id=131 AND
 -- 东南大学 081200 东南大学2025年硕士研究生考试录取情况汇总：一志愿考试人数/总录取人数(含推免)，https://yzb.seu.edu.cn/2025/0905/c6675a538418/page.htm
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (576,47,2025,310,50,45,70,207,45);
 -- 东南大学 085404 东南大学2025年硕士研究生考试录取情况汇总：一志愿考试人数/总录取人数(含推免)，https://yzb.seu.edu.cn/2025/0905/c6675a538418/page.htm
+-- 东南大学 085404 2025复试线：东南大学2025年复试基本分数线（专业学位电子信息 310/50/45/70），同上源
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (577,48,2025,310,50,45,70,91,41);
 -- 东北大学 081200 东北大学2025年硕士研究生录取统计：报名人数/录取人数(含推免)，https://yz.neu.edu.cn/_upload/article/files/5e/a2/8d6836454ff391eb7c27d8037712/72b97b40-1f52-40bf-913c-738b6f6df92d.pdf
+-- 东北大学 081200 2025复试线：东北大学2025年复试基本分数线（校线工学其他学科专业 310/45/45/75），http://yz.neu.edu.cn/2025/0320/c5933a279257/page.htm
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (578,107,2025,310,45,45,75,554,188);
 -- 东北大学 085404 东北大学2025年硕士研究生录取统计：报名人数/录取人数(含推免)，https://yz.neu.edu.cn/_upload/article/files/5e/a2/8d6836454ff391eb7c27d8037712/72b97b40-1f52-40bf-913c-738b6f6df92d.pdf
+-- 东北大学 085404 2025复试线：东北大学2025年复试基本分数线（工程专硕并入工学线 310/45/45/75），同上源
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (579,108,2025,310,45,45,75,384,112);
 -- 兰州大学 081200 兰州大学2025年硕士研究生报考录取情况统计：实考人数/录取总数(含推免)，https://yz.lzu.edu.cn/yz/upload/files/20250603/7bb9170ac761454cb31e23d412882e78.pdf
+-- 兰州大学 081200 2025复试线：兰州大学2025年复试基本分数线（校线工学 275/40/40/65；信息学院调整线为320），https://yz.lzu.edu.cn/shuoshishengzhaosheng/shuoshikaoshi/2025/0314/294443.html
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (580,135,2025,275,40,40,65,32,51);
 -- 兰州大学 085404 兰州大学2025年硕士研究生报考录取情况统计：实考人数/录取总数(含推免)，https://yz.lzu.edu.cn/yz/upload/files/20250603/7bb9170ac761454cb31e23d412882e78.pdf
+-- 兰州大学 085404 2025复试线：兰州大学2025年复试基本分数线（专业学位电子信息 290/45/45/65），同上源
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (581,136,2025,290,45,45,65,268,116);
 -- 南开大学 081200 2025年南开大学硕士研究生报考录取人数统计：报考人数/录取人数(仅统考，不含推免)，https://yzb.nankai.edu.cn/2018/0926/c2575a108685/page.htm
+-- 南开大学 081200 2025复试线：南开大学2025年学校线（工学 290/50/40/70/75），https://yzb.nankai.edu.cn/_upload/article/files/29/a3/735bb718434382cc0d06a2a11b83/b09a1314-ada2-496c-956a-128d3b5bc611.pdf
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (582,153,2025,290,50,40,70,149,8);
 
 -- 数据来源补充标注
@@ -1168,6 +1211,10 @@ UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专�
 
 
 -- [14所示例院校真实数据替换 START]
+-- 14 所示例口径院校替换为真实数据（2027-01-01）
+-- 招生专业：中国研究生招生信息网 2026 年硕士专业目录（25 个专业，含各校计算机类代表专业）
+-- 复试线：非自划线 9 校 = 教育部 2024-2026 国家线（A区工学）；自划线 5 校 = 各校计算机学院 2026 院线
+-- 报录比（apply_num/actual_num）：无官方公开数据，留空（不编造）
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (224,2026,1,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机与通信工程学院/自然语言处理（全日制）；专业：21(不含推免)；复试科目以招生单位复试办法为准',21,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (225,2026,1,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；人工智能学院/机器学习（全日制）；专业：4(不含推免)；复试科目以招生单位复试办法为准',4,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
 INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (226,2026,2,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院（国家示范性软件学院）/不区分研究方向（全日制）；专业：63(不含推免)；复试科目以招生单位复试办法为准',63,8000,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
@@ -1252,9 +1299,22 @@ INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_lin
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (639,246,2026,264,35,35,53,NULL,NULL);
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (640,247,2026,340,50,50,90,NULL,NULL);
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (641,248,2026,355,50,50,90,NULL,NULL);
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (249,2026,3,'0812J3','数据科学和信息技术','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；清华大学全球创新学院/智慧互联（全日制）；研究方向：2(不含推免)；复试科目以招生单位复试办法为准',2,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，取自清华大学官方2026复试基本分数线PDF，工学[08]学术学位口径）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (250,2026,105,'085400','电子信息','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术方向（全日制）；专业：32(不含推免)；复试科目以招生单位复试办法为准',32,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (251,2026,69,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；人工智能学院/计算机技术（全日制）；专业：15(不含推免)；复试科目以招生单位复试办法为准',15,12000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取方案，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (252,2026,77,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；研究生院科学岛分院（合肥物质院）/方向1（不区分研究所）（全日制）；研究方向：19(不含推免)；复试科目以招生单位复试办法为准',19,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (253,2026,94,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机学院/计算机技术（全日制）；研究方向：4(不含推免)；复试科目以招生单位复试办法为准',4,10000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (658,249,2026,330,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (659,250,2026,315,50,50,80,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (660,251,2026,385,45,45,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (661,252,2026,300,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (662,253,2026,290,50,45,70,NULL,NULL);
+ALTER TABLE major_enrollment AUTO_INCREMENT = 254;
+ALTER TABLE admission_data AUTO_INCREMENT = 663;
 -- [14所示例院校真实数据替换 END]
 
 -- [14校报录比与自划线历年线 START]
+-- 14 校 2025-2026 报录比 + 自划线 5 校 2024/2025 复试线 补录（2027-01-01）
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (642,228,2025,325,50,40,70,NULL,NULL);
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (643,228,2024,335,50,50,70,NULL,NULL);
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (644,234,2025,369,50,50,75,NULL,NULL);
@@ -1307,15 +1367,3 @@ UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专�
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取统计（网报确认/录取含推免）' WHERE id=244;
 -- [14校报录比与自划线历年线 END]
 
--- [自划线5校目录补录 START]
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (249,2026,3,'0812J3','数据科学和信息技术','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；清华大学全球创新学院/智慧互联（全日制）；研究方向：2(不含推免)；复试科目以招生单位复试办法为准',2,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，取自清华大学官方2026复试基本分数线PDF，工学[08]学术学位口径）');
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (250,2026,105,'085400','电子信息','101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术方向（全日制）；专业：32(不含推免)；复试科目以招生单位复试办法为准',32,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (251,2026,69,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；人工智能学院/计算机技术（全日制）；专业：15(不含推免)；复试科目以招生单位复试办法为准',15,12000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取方案，院线）');
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (252,2026,77,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；研究生院科学岛分院（合肥物质院）/方向1（不区分研究所）（全日制）；研究方向：19(不含推免)；复试科目以招生单位复试办法为准',19,8000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (253,2026,94,'085400','电子信息','101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机学院/计算机技术（全日制）；研究方向：4(不含推免)；复试科目以招生单位复试办法为准',4,10000,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为学校复试基本分数线/校线，OCR自研招网官方公告图）');
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (658,249,2026,330,50,50,70,NULL,NULL);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (659,250,2026,315,50,50,80,NULL,NULL);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (660,251,2026,385,45,45,75,NULL,NULL);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (661,252,2026,300,50,50,70,NULL,NULL);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (662,253,2026,290,50,45,70,NULL,NULL);
--- [自划线5校目录补录 END]

@@ -30,10 +30,23 @@ public class MajorEnrollment {
     private Integer planNum;
     /** 学费 元/年 */
     private Integer tuition;
+    /** 培养单位/院系（全量目录中同一专业代码可分属多学院；存量行为空串） */
+    private String dwzymc;
+    /** 学习方式：全日制/非全日制 */
+    private String xxfs;
+    /** 门类代码，如 08 工学 */
+    private String mldm;
+    /** 门类名称，如 工学 */
+    private String mlmc;
+    /** 一级学科代码，如 0812 */
+    private String yjxkdm;
+    /** 一级学科名称，如 计算机科学与技术 */
+    private String yjxkmc;
     /** 数据来源标注 */
     private String dataSource;
 
     public String uniqueKey() {
-        return year + "+" + schoolId + "+" + majorCode;
+        return year + "+" + schoolId + "+" + majorCode + "+" + (dwzymc == null ? "" : dwzymc)
+                + "+" + (xxfs == null || xxfs.isEmpty() ? "全日制" : xxfs);
     }
 }

@@ -1,12 +1,19 @@
-# 生产/实验室 MySQL 8 配置：--spring.profiles.active=mysql 启用
+# 生产/实验室 MySQL 8 配置（数据库主线）：--spring.profiles.active=mysql 启用
 # 首次使用请先执行 db/init-mysql.sql 建库建表并导入种子数据，
 # 本 profile 关闭 Spring SQL 初始化（data.sql 为 H2 幂等语法）。
 spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/kaoyan?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    url: jdbc:mysql://localhost:3306/kaoyan?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
     username: root
     password: "123456"
+    # 全量数据（14 万专业行）下的连接池基线；按部署机器可调
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 10000
+      max-lifetime: 1800000
+      pool-name: kaoyan-mysql
   sql:
     init:
       mode: never

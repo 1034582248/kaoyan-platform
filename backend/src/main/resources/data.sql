@@ -1180,5 +1180,4 @@ UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专�
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方报考上线录取情况（一志愿报考/录取含推免）' WHERE id=242;
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取统计（网报确认/录取含推免）' WHERE id=243;
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取统计（网报确认/录取含推免）' WHERE id=244;
-ALTER TABLE admission_data ALTER COLUMN id RESTART WITH 658;
 -- [14校报录比与自划线历年线 END]

@@ -22,6 +22,13 @@ INDEX_RE = re.compile(
     re.IGNORECASE,
 )
 MERGE_RE = re.compile(r"MERGE\s+INTO\s+(\w+)\s*(\([^)]*\))?\s*KEY\s*\(id\)\s*VALUES", re.IGNORECASE)
+# H2 的 id 序列重置 → MySQL 的 AUTO_INCREMENT（MySQL 会自动钳制到不低于已有最大 id）
+RESTART_RE = re.compile(
+    r"ALTER\s+TABLE\s+(\w+)\s+ALTER\s+COLUMN\s+\w+\s+RESTART\s+WITH\s+(\d+)\s*;",
+    re.IGNORECASE,
+)
+# schema.sql 中的 H2 存量库自迁移段（ADD/DROP CONSTRAINT 等语法 MySQL 不支持），生成时整段剥离
+H2_ONLY_RE = re.compile(r"-- \[H2-ONLY\][\s\S]*?-- \[/H2-ONLY\]", re.IGNORECASE)
 
 
 def convert_index(match: re.Match) -> str:
@@ -37,13 +44,16 @@ def convert_index(match: re.Match) -> str:
 
 
 def convert_data(sql: str) -> str:
-    return MERGE_RE.sub(lambda m: f"INSERT IGNORE INTO {m.group(1)} {m.group(2) or ''} VALUES", sql)
+    sql = MERGE_RE.sub(lambda m: f"INSERT IGNORE INTO {m.group(1)} {m.group(2) or ''} VALUES", sql)
+    sql = RESTART_RE.sub(lambda m: f"ALTER TABLE {m.group(1)} AUTO_INCREMENT = {m.group(2)};", sql)
+    return sql
 
 
 def main() -> None:
     schema = (SRC / "schema.sql").read_text(encoding="utf-8")
     data = (SRC / "data.sql").read_text(encoding="utf-8")
 
+    schema = H2_ONLY_RE.sub("-- （H2 存量库自迁移段已剥离：MySQL 空库建表即含新列，无需迁移）", schema)
     schema = INDEX_RE.sub(convert_index, schema)
     data = convert_data(data)
 
