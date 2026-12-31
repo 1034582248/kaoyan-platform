@@ -107,15 +107,24 @@ public class RecommendService {
 
     // ==================== 对外接口 ====================
 
-    /** 生成推荐（含缓存、超时降级、落库与记录清理） */
-    public List<RecommendItem> recommend(Long userId) {
+    /**
+     * 生成推荐（含缓存、超时降级、落库与记录清理）。
+     *
+     * @param scoreOverride 预估分覆盖参数（可选）：传入时仅用于本次试算，不修改报考意向、不写推荐历史
+     */
+    public List<RecommendItem> recommend(Long userId, Integer scoreOverride) {
         UserIntent intent = intentMapper.selectOne(
                 new LambdaQueryWrapper<UserIntent>().eq(UserIntent::getUserId, userId));
         if (intent == null) {
             throw new BizException("请先在“报考意向”中填写目标专业与预估成绩后再生成推荐");
         }
+        boolean override = scoreOverride != null && scoreOverride > 0 && scoreOverride <= 700;
+        if (override) {
+            intent = withScore(intent, scoreOverride);
+        }
+        final UserIntent effectiveIntent = intent;
         Set<Long> myFavs = myFavorites(userId);
-        String key = cacheKey(userId, intent, myFavs);
+        String key = cacheKey(userId, effectiveIntent, myFavs);
         CacheEntry hit = cache.get(key);
         if (hit != null && !hit.expired()) {
             return hit.items;
@@ -123,11 +132,13 @@ public class RecommendService {
 
         List<RecommendItem> items;
         try {
-            Future<List<Scored>> future = executor.submit(() -> rank(intent, myFavs, true, true));
+            Future<List<Scored>> future = executor.submit(() -> rank(effectiveIntent, myFavs, true, true));
             try {
                 List<Scored> scored = future.get(props.getTimeoutMs(), TimeUnit.MILLISECONDS);
-                items = toItems(intent, scored, false);
-                saveRecords(userId, scored, items);
+                items = toItems(effectiveIntent, scored, false);
+                if (!override) {
+                    saveRecords(userId, scored, items);
+                }
             } catch (TimeoutException e) {
                 // 注意：cancel(true) 只能中断线程，无法中断已经在执行的 JDBC 查询。
                 // 真正的兜底是"有界线程池 + 有界队列"：慢查询最多占住 calcThreads 个线程，
@@ -240,6 +251,7 @@ public class RecommendService {
             Candidate c = valid.get(i);
             c.avgLine = c.recent.stream().filter(a -> a.getScoreLine() != null)
                     .mapToInt(AdmissionData::getScoreLine).average().orElse(0);
+            c.wLine = weightedLine(c.recent);
             double[] ratios = c.recent.stream()
                     .filter(a -> a.getApplyNum() != null && a.getApplyNum() > 0
                             && a.getActualNum() != null && a.getActualNum() > 0)
@@ -292,7 +304,7 @@ public class RecommendService {
             double finalScore = hasCf
                     ? (1 - props.getCfBeta()) * topsis[i] + props.getCfBeta() * cf[i]
                     : topsis[i];
-            scored.add(new Scored(c.school, c.enrollment, c.recent, c.avgLine, c.avgRatio,
+            scored.add(new Scored(c.school, c.enrollment, c.recent, c.avgLine, c.wLine, c.avgRatio,
                     c.applyAvg, c.actualAvg, topsis[i], cf[i], finalScore, hasCf));
         }
         scored.sort(Comparator.comparingDouble(Scored::finalScore).reversed());
@@ -300,6 +312,50 @@ public class RecommendService {
     }
 
     // ==================== 内部实现 ====================
+
+    /** 复制意向并覆盖预估分（试算用，不触碰数据库） */
+    private UserIntent withScore(UserIntent src, Integer score) {
+        UserIntent copy = new UserIntent();
+        copy.setUserId(src.getUserId());
+        copy.setMajorCode(src.getMajorCode());
+        copy.setMajorName(src.getMajorName());
+        copy.setUndergradSchool(src.getUndergradSchool());
+        copy.setPredictScore(score);
+        copy.setTargetRegion(src.getTargetRegion());
+        copy.setPreferLevel(src.getPreferLevel());
+        copy.setExpectExam(src.getExpectExam());
+        return copy;
+    }
+
+    /**
+     * 录取概率（规则启发式，口径可解释）：
+     * 加权复试线 = 近 N 年复试线按 0.5/0.3/0.2 加权（越近权重越大）；
+     * 基准概率 = 50 + (预估分 − 加权复试线) × 1.8（每高 1 分约 +1.8%，限 [5,95]）；
+     * 报录比修正 = (5 − 平均报录比) × 1（高于基准 5:1 时下调、低于时上调，限 ±12）；
+     * 最终限 [3,97]。无复试线数据返回 null。
+     */
+    public static Integer admitProb(Integer predict, double weightedLine, double avgRatio) {
+        if (predict == null || predict <= 0 || weightedLine <= 0) {
+            return null;
+        }
+        double base = 50 + (predict - weightedLine) * 1.8;
+        base = Math.max(5, Math.min(95, base));
+        if (avgRatio > 0) {
+            base += Math.max(-12, Math.min(12, 5 - avgRatio));
+        }
+        return (int) Math.round(Math.max(3, Math.min(97, base)));
+    }
+
+    /** 录取梯度：冲（< 60%）/ 稳（60%~79%）/ 保（≥ 80%）；无法估算为 null */
+    public static String tierOf(Integer prob) {
+        if (prob == null) {
+            return null;
+        }
+        if (prob >= 80) {
+            return "保";
+        }
+        return prob >= 60 ? "稳" : "冲";
+    }
 
     private List<Candidate> dedup(List<MajorEnrollment> list) {
         Map<String, Candidate> map = new LinkedHashMap<>();
@@ -364,15 +420,19 @@ public class RecommendService {
     private List<RecommendItem> toItems(UserIntent intent, List<Scored> scored, boolean degraded) {
         List<RecommendItem> items = new ArrayList<>();
         int topN = Math.min(props.getTopN(), scored.size());
+        int predict = intent == null || intent.getPredictScore() == null ? 0 : intent.getPredictScore();
         for (int i = 0; i < topN; i++) {
             Scored s = scored.get(i);
+            Integer prob = admitProb(predict, s.wLine, s.avgRatio);
+            String tier = tierOf(prob);
             items.add(new RecommendItem(
                     s.school.getId(), s.school.getName(), s.school.getProvince(), s.school.getCity(),
                     s.school.getLevel(), s.school.getType(),
                     s.enrollment.getMajorCode(), s.enrollment.getMajorName(),
                     s.enrollment.getInitialExam(), s.enrollment.getRetestExam(),
                     s.enrollment.getPlanNum(), (int) s.avgLine, round1(s.avgRatio),
-                    round3(s.topsis), round3(s.cf), round3(s.finalScore), degraded,
+                    round3(s.topsis), round3(s.cf), round3(s.finalScore),
+                    s.wLine > 0 ? (int) Math.round(s.wLine) : null, prob, tier, degraded,
                     buildReasons(intent, s)));
         }
         return items;
@@ -398,6 +458,7 @@ public class RecommendService {
             c.recent = recentYears(ads.getOrDefault(c.enrollment.getId(), List.of()));
             c.avgLine = c.recent.stream().filter(a -> a.getScoreLine() != null)
                     .mapToInt(AdmissionData::getScoreLine).average().orElse(0);
+            c.wLine = weightedLine(c.recent);
             double[] ratios = c.recent.stream()
                     .filter(a -> a.getApplyNum() != null && a.getApplyNum() > 0
                             && a.getActualNum() != null && a.getActualNum() > 0)
@@ -407,7 +468,7 @@ public class RecommendService {
                     .average().orElse(0);
             c.actualAvg = (int) c.recent.stream().mapToInt(a -> a.getActualNum() == null ? 0 : a.getActualNum())
                     .average().orElse(0);
-            scored.add(new Scored(c.school, c.enrollment, c.recent, c.avgLine, c.avgRatio,
+            scored.add(new Scored(c.school, c.enrollment, c.recent, c.avgLine, c.wLine, c.avgRatio,
                     c.applyAvg, c.actualAvg, 0, 0, c.applyAvg, false));
         }
         scored.sort(Comparator.comparingDouble(Scored::finalScore).reversed());
@@ -424,7 +485,8 @@ public class RecommendService {
                     s.enrollment.getMajorCode(), s.enrollment.getMajorName(),
                     s.enrollment.getInitialExam(), s.enrollment.getRetestExam(),
                     s.enrollment.getPlanNum(), (int) s.avgLine, round1(s.avgRatio),
-                    0, 0, round3(s.finalScore), true, reasons));
+                    0, 0, round3(s.finalScore),
+                    null, null, null, true, reasons));
         }
         return items;
     }
@@ -433,6 +495,19 @@ public class RecommendService {
         List<String> reasons = new ArrayList<>();
         int predict = intent == null || intent.getPredictScore() == null ? 0 : intent.getPredictScore();
         String window = "近 " + props.getRecentYears() + " 年";
+
+        Integer prob = admitProb(predict, s.wLine, s.avgRatio);
+        String tier = tierOf(prob);
+        if (prob == null) {
+            reasons.add("录取梯度：暂无复试线数据，无法估算录取概率（可参考下方分数匹配依据）");
+        } else {
+            String ratioPart = s.avgRatio > 0
+                    ? String.format("，报录比 %.1f:1 修正 %+d", s.avgRatio, (int) Math.round(Math.max(-12, Math.min(12, 5 - s.avgRatio))))
+                    : "";
+            reasons.add(String.format("录取梯度：%s（录取概率约 %d%%）——按 %s 复试线加权 %d 分（0.5/0.3/0.2，越近权重越大）%s，" +
+                            "基准 = 50 + (预估分 %d − 加权线) × 1.8，限 [3,97]",
+                    tier, prob, window, (int) Math.round(s.wLine), ratioPart, predict));
+        }
 
         String linePart = s.recent.isEmpty() ? "暂无历史分数线数据"
                 : String.format("%s复试线均值 %d 分（%s）", window, (int) s.avgLine,
@@ -532,6 +607,24 @@ public class RecommendService {
         return sortedAsc.subList(sortedAsc.size() - n, sortedAsc.size());
     }
 
+    /** 近 N 年复试线加权均值（最新年 0.5、次新 0.3、再次 0.2；年份不足时按可得年份权重归一） */
+    private double weightedLine(List<AdmissionData> recent) {
+        List<AdmissionData> withLine = recent.stream().filter(a -> a.getScoreLine() != null).toList();
+        if (withLine.isEmpty()) {
+            return 0;
+        }
+        double[] weights = {0.5, 0.3, 0.2};
+        double sum = 0;
+        double wsum = 0;
+        for (int k = 0; k < withLine.size(); k++) {
+            AdmissionData a = withLine.get(withLine.size() - 1 - k); // 从最新年份往前
+            double w = weights[Math.min(k, weights.length - 1)];
+            sum += a.getScoreLine() * w;
+            wsum += w;
+        }
+        return wsum == 0 ? 0 : sum / wsum;
+    }
+
     private void minMaxNormalize(double[][] matrix) {
         for (int j = 0; j < matrix[0].length; j++) {
             double min = Double.MAX_VALUE;
@@ -597,7 +690,7 @@ public class RecommendService {
 
     /** 排序后的候选结果（评测与解释共用） */
     public record Scored(SchoolInfo school, MajorEnrollment enrollment, List<AdmissionData> recent,
-                         double avgLine, double avgRatio, int applyAvg, int actualAvg,
+                         double avgLine, double wLine, double avgRatio, int applyAvg, int actualAvg,
                          double topsis, double cf, double finalScore, boolean hasCf) {
     }
 
@@ -606,6 +699,7 @@ public class RecommendService {
         SchoolInfo school;
         List<AdmissionData> recent = List.of();
         double avgLine;
+        double wLine;
         double avgRatio;
         int applyAvg;
         int actualAvg;

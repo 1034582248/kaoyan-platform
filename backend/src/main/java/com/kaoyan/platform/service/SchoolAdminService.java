@@ -81,6 +81,8 @@ public class SchoolAdminService {
         exist.setType(form.getType());
         exist.setDisciplineEval(form.getDisciplineEval() != null && !form.getDisciplineEval().isBlank()
                 ? form.getDisciplineEval() : null);
+        exist.setOfficialSite(normalizeUrl(form.getOfficialSite()));
+        exist.setAdmissionSite(normalizeUrl(form.getAdmissionSite()));
         exist.setDescription(form.getDescription());
         if (form.getDataSource() != null && !form.getDataSource().isBlank()) {
             exist.setDataSource(form.getDataSource());
@@ -115,6 +117,18 @@ public class SchoolAdminService {
         if (form.getLevel() == null || form.getLevel().isBlank()) {
             throw new BizException("院校层次不能为空");
         }
+    }
+
+    /** 链接字段归一：去空白，空串视为 null；必须以 http(s):// 开头 */
+    private String normalizeUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String trimmed = url.trim();
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            throw new BizException("链接必须以 http:// 或 https:// 开头：" + trimmed);
+        }
+        return trimmed;
     }
 
     private void checkNameUnique(Long excludeId, String name) {

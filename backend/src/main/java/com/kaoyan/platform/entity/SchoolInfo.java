@@ -22,4 +22,8 @@ public class SchoolInfo {
     private String dataSource;
     /** 计算机科学与技术学科评估等级（教育部第四轮，如 A+；未参评学科为 null） */
     private String disciplineEval;
+    /** 学校官网地址 */
+    private String officialSite;
+    /** 招生简章入口（研究生院/研招资讯页，暂未补录为 null） */
+    private String admissionSite;
 }

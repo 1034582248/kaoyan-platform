@@ -11,6 +11,14 @@
             <el-tag v-if="detail.school.disciplineEval" type="warning" effect="plain" class="school-level">计算机学科评估 {{ detail.school.disciplineEval }}</el-tag>
           </h2>
           <p class="text-secondary school-sub">{{ subtitle }}</p>
+          <div v-if="detail.school.officialSite || detail.school.admissionSite" class="school-links">
+            <el-link v-if="detail.school.officialSite" :href="detail.school.officialSite" target="_blank" type="primary" class="school-link">
+              <el-icon class="link-icon"><Link /></el-icon>学校官网
+            </el-link>
+            <el-link v-if="detail.school.admissionSite" :href="detail.school.admissionSite" target="_blank" type="primary" class="school-link">
+              <el-icon class="link-icon"><Link /></el-icon>招生简章入口
+            </el-link>
+          </div>
         </div>
         <div class="school-actions">
           <el-button :type="detail.favorited ? 'warning' : 'default'" @click="toggleFav">
@@ -77,6 +85,7 @@
 import { onBeforeUnmount, onMounted, ref, watch, nextTick, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { Link } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import request from '../api'
 import { useIsNarrow } from '../composables/useIsNarrow'
@@ -278,6 +287,15 @@ onMounted(load)
   font-size: 13px;
   max-width: 980px;
 }
+.school-links {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.school-link { font-size: 13px; font-weight: 600; }
+.link-icon { margin-right: 4px; }
 .school-actions {
   display: flex;
   align-items: center;

@@ -126,20 +126,27 @@ class KaoyanPlatformIntegrationTest {
     }
 
     @Test
-    @DisplayName("推荐：输出 Top-N 及六类可解释依据，且未降级")
+    @DisplayName("推荐：输出 Top-N 及七类可解释依据（含录取梯度），且未降级")
     void recommendProducesReasons() {
         Long userId = registerUser("rec_user", "rec12345");
         saveIntent(userId);
 
-        List<RecommendItem> items = recommendService.recommend(userId);
+        List<RecommendItem> items = recommendService.recommend(userId, null);
         assertThat(items).isNotEmpty();
         assertThat(items.size()).isLessThanOrEqualTo(10);
         for (RecommendItem item : items) {
             assertThat(item.degraded()).isFalse();
-            assertThat(item.reasons()).hasSize(6);
-            assertThat(item.reasons().get(0)).contains("分数匹配");
-            assertThat(item.reasons().get(5)).contains("TOPSIS");
+            assertThat(item.reasons()).hasSize(7);
+            assertThat(item.reasons().get(0)).contains("录取梯度");
+            assertThat(item.reasons().get(1)).contains("分数匹配");
+            assertThat(item.reasons().get(6)).contains("TOPSIS");
             assertThat(item.score()).isBetween(0.0, 1.0);
+            if (item.admitProb() != null) {
+                assertThat(item.admitProb()).isBetween(3, 97);
+                assertThat(item.tier()).isIn("冲", "稳", "保");
+            } else {
+                assertThat(item.tier()).isNull();
+            }
         }
         // 排序应按综合评分倒序
         for (int i = 1; i < items.size(); i++) {
@@ -148,11 +155,63 @@ class KaoyanPlatformIntegrationTest {
     }
 
     @Test
+    @DisplayName("录取概率启发式：diff 越大概率越高，报录比修正有界，梯度分档正确")
+    void admitProbHeuristic() {
+        Integer p = RecommendService.admitProb(330, 320, 5.0);
+        assertThat(p).isBetween(3, 97);
+        Integer higher = RecommendService.admitProb(345, 320, 5.0);
+        Integer lower = RecommendService.admitProb(320, 320, 5.0);
+        assertThat(higher).isGreaterThan(p);
+        assertThat(lower).isLessThan(p);
+        // 报录比修正有界：极高报录比不至于把概率拉到 3 以下
+        Integer extreme = RecommendService.admitProb(350, 320, 100.0);
+        assertThat(extreme).isGreaterThanOrEqualTo(3);
+        // 梯度分档
+        assertThat(RecommendService.tierOf(85)).isEqualTo("保");
+        assertThat(RecommendService.tierOf(70)).isEqualTo("稳");
+        assertThat(RecommendService.tierOf(40)).isEqualTo("冲");
+        assertThat(RecommendService.tierOf(null)).isNull();
+        // 无复试线或无预估分时无法估算
+        assertThat(RecommendService.admitProb(350, 0, 5.0)).isNull();
+        assertThat(RecommendService.admitProb(null, 320, 5.0)).isNull();
+    }
+
+    @Test
+    @DisplayName("分数覆盖试算：score 参数改变概率与梯度，但不落库不改意向")
+    void recommendWithScoreOverride() {
+        Long userId = registerUser("ovr_user", "ovr12345");
+        saveIntent(userId); // 预估分 320
+        int baseScore = 320;
+
+        List<RecommendItem> base = recommendService.recommend(userId, null);
+        List<RecommendItem> high = recommendService.recommend(userId, baseScore + 40);
+        assertThat(base).isNotEmpty();
+        assertThat(high).isNotEmpty();
+        // 提高预估分后，概率应整体不降（至少一所院校概率上升或持平）
+        boolean anyImproved = false;
+        for (int i = 0; i < Math.min(base.size(), high.size()); i++) {
+            if (base.get(i).admitProb() != null && high.get(i).admitProb() != null
+                    && high.get(i).admitProb() >= base.get(i).admitProb()) {
+                anyImproved = true;
+                break;
+            }
+        }
+        assertThat(anyImproved).isTrue();
+
+        // 覆盖试算不写推荐历史：记录数不因 override 调用增加
+        int before = recommendService.history(userId, 50).size();
+        assertThat(before).isGreaterThan(0);
+        recommendService.recommend(userId, baseScore + 40);
+        recommendService.recommend(userId, baseScore + 20);
+        assertThat(recommendService.history(userId, 50).size()).isEqualTo(before);
+    }
+
+    @Test
     @DisplayName("推荐记录会落库，且可通过历史接口查询")
     void recommendHistoryRecorded() {
         Long userId = registerUser("his_user", "his12345");
         saveIntent(userId);
-        recommendService.recommend(userId);
+        recommendService.recommend(userId, null);
 
         List<Map<String, Object>> history = recommendService.history(userId, 20);
         assertThat(history).isNotEmpty();

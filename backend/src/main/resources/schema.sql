@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS school_info (
     city        VARCHAR(30),
     level       VARCHAR(30)  NOT NULL,
     discipline_eval VARCHAR(8),
+    official_site VARCHAR(200),
+    admission_site VARCHAR(200),
     type        VARCHAR(30),
     description VARCHAR(500),
     data_source VARCHAR(100) DEFAULT '研招网公开数据（示例口径）'

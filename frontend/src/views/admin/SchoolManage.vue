@@ -74,6 +74,12 @@
         <el-form-item label="简介">
           <el-input v-model="form.description" type="textarea" :rows="3" style="width: 420px" />
         </el-form-item>
+        <el-form-item label="学校官网">
+          <el-input v-model="form.officialSite" placeholder="https://www.xxx.edu.cn" style="width: 420px" />
+        </el-form-item>
+        <el-form-item label="简章入口">
+          <el-input v-model="form.admissionSite" placeholder="研究生院/招生网地址，未补录可留空" style="width: 420px" />
+        </el-form-item>
         <el-form-item label="数据来源">
           <el-input v-model="form.dataSource" placeholder="如 研招网院校库" style="width: 420px" />
         </el-form-item>
@@ -105,7 +111,8 @@ const dialogVisible = ref(false)
 const editing = ref(false)
 const editId = ref(null)
 const form = reactive({
-  name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '', description: '', dataSource: '管理员录入'
+  name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '',
+  officialSite: '', admissionSite: '', description: '', dataSource: '管理员录入'
 })
 const evalGrades = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']
 
@@ -128,7 +135,10 @@ async function load() {
 function openCreate() {
   editing.value = false
   editId.value = null
-  Object.assign(form, { name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '', description: '', dataSource: '管理员录入' })
+  Object.assign(form, {
+    name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '',
+    officialSite: '', admissionSite: '', description: '', dataSource: '管理员录入'
+  })
   dialogVisible.value = true
 }
 
@@ -137,7 +147,9 @@ function openEdit(row) {
   editId.value = row.id
   Object.assign(form, {
     name: row.name, province: row.province, city: row.city, level: row.level,
-    type: row.type, disciplineEval: row.disciplineEval || '', description: row.description, dataSource: row.dataSource
+    type: row.type, disciplineEval: row.disciplineEval || '',
+    officialSite: row.officialSite || '', admissionSite: row.admissionSite || '',
+    description: row.description, dataSource: row.dataSource
   })
   dialogVisible.value = true
 }
