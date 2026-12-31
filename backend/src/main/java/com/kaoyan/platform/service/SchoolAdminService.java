@@ -79,6 +79,8 @@ public class SchoolAdminService {
         exist.setCity(form.getCity());
         exist.setLevel(form.getLevel());
         exist.setType(form.getType());
+        exist.setDisciplineEval(form.getDisciplineEval() != null && !form.getDisciplineEval().isBlank()
+                ? form.getDisciplineEval() : null);
         exist.setDescription(form.getDescription());
         if (form.getDataSource() != null && !form.getDataSource().isBlank()) {
             exist.setDataSource(form.getDataSource());

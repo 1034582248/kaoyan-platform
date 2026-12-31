@@ -8,6 +8,7 @@
             <el-tag :type="detail.school.level === '985' ? 'danger' : detail.school.level === '211' ? 'warning' : 'info'" class="school-level">
               {{ detail.school.level }}
             </el-tag>
+            <el-tag v-if="detail.school.disciplineEval" type="warning" effect="plain" class="school-level">计算机学科评估 {{ detail.school.disciplineEval }}</el-tag>
           </h2>
           <p class="text-secondary school-sub">{{ subtitle }}</p>
         </div>

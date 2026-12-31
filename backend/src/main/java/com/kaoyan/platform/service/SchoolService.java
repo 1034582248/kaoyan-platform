@@ -41,11 +41,11 @@ public class SchoolService {
 
     /**
      * 院校分页筛选。
-     * keyword 匹配院校名称；province/level 精确匹配；majorCode 前缀匹配（如 0812）；
+     * keyword 匹配院校名称；province/level/eval（学科评估等级）精确匹配；majorCode 前缀匹配（如 0812）；
      * initialExam 包含匹配（如 408）；year 为招生年度，未指定时取该专业最新年度。
      */
     public Map<String, Object> page(int pageNo, int pageSize, String keyword, String province,
-                                    String level, String majorCode, String initialExam, Integer year,
+                                    String level, String eval, String majorCode, String initialExam, Integer year,
                                     Long userId) {
         boolean hasEnrollmentFilter = notBlank(majorCode) || notBlank(initialExam) || year != null;
 
@@ -53,6 +53,7 @@ public class SchoolService {
                 .like(notBlank(keyword), SchoolInfo::getName, keyword)
                 .eq(notBlank(province), SchoolInfo::getProvince, province)
                 .eq(notBlank(level), SchoolInfo::getLevel, level)
+                .eq(notBlank(eval), SchoolInfo::getDisciplineEval, eval)
                 .orderByAsc(SchoolInfo::getName);
 
         if (hasEnrollmentFilter) {
@@ -87,14 +88,14 @@ public class SchoolService {
                 // 仅有院校基础信息、尚无招生专业记录时仍展示院校本身，招生字段留空，
                 // 保证 total 与 records 条数一致（不产生分页空洞）。
                 items.add(new SchoolListItem(s.getId(), s.getName(), s.getProvince(), s.getCity(),
-                        s.getLevel(), s.getType(), null, null, null, null, null, null, null, null,
+                        s.getLevel(), s.getType(), s.getDisciplineEval(), null, null, null, null, null, null, null, null,
                         null, favIds.contains(s.getId())));
                 continue;
             }
             List<AdmissionData> recent = recentYears(admissionMap.getOrDefault(e.getId(), List.of()));
             AdmissionData latest = recent.isEmpty() ? null : recent.get(recent.size() - 1);
             items.add(new SchoolListItem(s.getId(), s.getName(), s.getProvince(), s.getCity(),
-                    s.getLevel(), s.getType(), e.getYear(), e.getMajorCode(), e.getMajorName(),
+                    s.getLevel(), s.getType(), s.getDisciplineEval(), e.getYear(), e.getMajorCode(), e.getMajorName(),
                     e.getInitialExam(), e.getRetestExam(), e.getPlanNum(),
                     latest == null ? null : latest.getScoreLine(),
                     latest == null ? null : latest.getYear(),

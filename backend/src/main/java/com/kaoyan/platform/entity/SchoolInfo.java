@@ -20,4 +20,6 @@ public class SchoolInfo {
     private String description;
     /** 数据来源标注（如：研招网公开数据） */
     private String dataSource;
+    /** 计算机科学与技术学科评估等级（教育部第四轮，如 A+；未参评学科为 null） */
+    private String disciplineEval;
 }

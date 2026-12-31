@@ -29,13 +29,14 @@ public class SchoolController {
                                              @RequestParam(required = false) String keyword,
                                              @RequestParam(required = false) String province,
                                              @RequestParam(required = false) String level,
+                                             @RequestParam(required = false) String eval,
                                              @RequestParam(required = false) String majorCode,
                                              @RequestParam(required = false) String initialExam,
                                              @RequestParam(required = false) Integer year,
                                              @AuthenticationPrincipal LoginUser user) {
         Long userId = user == null ? null : user.getUserId();
         return Result.ok(schoolService.page(Math.max(1, pageNo), Math.min(Math.max(1, pageSize), 50), keyword,
-                province, level, majorCode, initialExam, year, userId));
+                province, level, eval, majorCode, initialExam, year, userId));
     }
 
     @GetMapping("/{id}")

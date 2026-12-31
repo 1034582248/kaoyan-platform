@@ -68,7 +68,7 @@ class KaoyanPlatformIntegrationTest {
     @Test
     @DisplayName("列表筛选：按初试科目 408 过滤时，展示的专业必须命中筛选条件，且分数线取最新年度")
     void listFilterShowsMatchedMajorAndLatestLine() {
-        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, "408", null, null);
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, "408", null, null);
         @SuppressWarnings("unchecked")
         List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
 
@@ -96,8 +96,8 @@ class KaoyanPlatformIntegrationTest {
     @Test
     @DisplayName("分页在 SQL 侧完成：total 与实际记录数一致，且每页不超 pageSize")
     void pagingIsConsistent() {
-        Map<String, Object> p1 = schoolService.page(1, 5, null, "北京", null, null, null, null, null);
-        Map<String, Object> p2 = schoolService.page(2, 5, null, "北京", null, null, null, null, null);
+        Map<String, Object> p1 = schoolService.page(1, 5, null, "北京", null, null, null, null, null, null);
+        Map<String, Object> p2 = schoolService.page(2, 5, null, "北京", null, null, null, null, null, null);
         long total = ((Number) p1.get("total")).longValue();
         @SuppressWarnings("unchecked")
         List<SchoolListItem> r1 = (List<SchoolListItem>) p1.get("records");
@@ -236,7 +236,7 @@ class KaoyanPlatformIntegrationTest {
         assertThat(failures).anyMatch(f -> f.contains("院校不存在"));
 
         // 合法行确实已入库
-        Map<String, Object> page = schoolService.page(1, 50, null, null, null, "081200", null, 2027, null);
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, "081200", null, 2027, null);
         @SuppressWarnings("unchecked")
         List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
         assertThat(records).anyMatch(r -> "北京科技大学".equals(r.name()) && r.enrollYear() == 2027);

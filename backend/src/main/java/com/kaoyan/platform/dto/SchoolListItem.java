@@ -5,6 +5,7 @@ package com.kaoyan.platform.dto;
  * latestScoreLine 为最新年度复试线（口径与详情页一致），avgRatio 为近 N 年平均报录比。
  */
 public record SchoolListItem(Long id, String name, String province, String city, String level, String type,
+                             String disciplineEval,
                              Integer enrollYear, String majorCode, String majorName,
                              String initialExam, String retestExam,
                              Integer planNum, Integer latestScoreLine, Integer latestScoreYear,

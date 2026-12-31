@@ -21,6 +21,11 @@
           <el-option v-for="d in levels" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
         </el-select>
       </el-form-item>
+      <el-form-item label="学科评估">
+        <el-select v-model="query.eval" placeholder="全部" clearable>
+          <el-option v-for="g in evalGrades" :key="g" :label="g" :value="g" />
+        </el-select>
+      </el-form-item>
       <el-form-item label="专业">
         <el-select v-model="query.majorCode" placeholder="全部" clearable>
           <el-option v-for="d in majors" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
@@ -39,12 +44,12 @@
     </el-form>
 
     <el-table :key="isNarrow ? 'narrow' : 'wide'" :data="records" v-loading="loading" size="small" style="width: 100%" class="school-table">
-      <el-table-column prop="name" label="院校" min-width="150" :fixed="isNarrow ? false : 'left'">
+      <el-table-column prop="name" label="院校" min-width="144" :fixed="isNarrow ? false : 'left'">
         <template #default="{ row }">
           <el-link type="primary" class="school-link" @click="router.push(`/schools/${row.id}`)">{{ row.name }}</el-link>
         </template>
       </el-table-column>
-      <el-table-column label="地区" width="98">
+      <el-table-column label="地区" width="104">
         <template #default="{ row }"><span class="region-text">{{ displayRegion(row) || '—' }}</span></template>
       </el-table-column>
       <el-table-column prop="level" label="层次" width="72" align="center">
@@ -52,22 +57,28 @@
           <el-tag :type="row.level === '985' ? 'danger' : row.level === '211' ? 'warning' : 'info'" size="small" class="lv-tag">{{ row.level }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="type" label="类型" width="50" />
-      <el-table-column prop="enrollYear" label="招生年度" width="70" align="center" />
-      <el-table-column prop="majorCode" label="专业代码" width="76" align="center">
+      <el-table-column label="学科评估" width="68" align="center">
+        <template #default="{ row }">
+          <el-tag v-if="row.disciplineEval" :type="evalTagType(row.disciplineEval)" size="small" class="eval-tag">{{ row.disciplineEval }}</el-tag>
+          <span v-else class="dash">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="type" label="类型" width="46" />
+      <el-table-column prop="enrollYear" label="招生年度" width="80" align="center" />
+      <el-table-column prop="majorCode" label="专业代码" width="72" align="center">
         <template #default="{ row }"><span class="code-text">{{ row.majorCode }}</span></template>
       </el-table-column>
-      <el-table-column prop="majorName" label="招生专业" width="122">
+      <el-table-column prop="majorName" label="招生专业" width="112">
         <template #default="{ row }"><span :title="row.majorName" class="ellipsis">{{ row.majorName }}</span></template>
       </el-table-column>
-      <el-table-column prop="initialExam" label="初试科目" min-width="150" show-overflow-tooltip />
+      <el-table-column prop="initialExam" label="初试科目" min-width="136" show-overflow-tooltip />
       <el-table-column label="最新复试线" width="86" align="center">
         <template #default="{ row }">
           <span v-if="row.latestScoreLine" class="score-text" :title="row.latestScoreYear ? `${row.latestScoreYear} 年` : ''">{{ row.latestScoreLine }} 分</span>
           <span v-else class="dash">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="近三年报录比" width="94" align="center">
+      <el-table-column label="报录比" width="66" align="center">
         <template #default="{ row }">
           <span v-if="row.avgRatio" class="ratio-badge">{{ row.avgRatio.toFixed(1) }}:1</span>
           <span v-else class="dash">—</span>
@@ -105,8 +116,15 @@ const total = ref(0)
 const loading = ref(false)
 const provinces = ref([])
 const levels = ref([])
+const evalGrades = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']
+function evalTagType(g) {
+  if (g === 'A+' || g === 'A') return 'danger'
+  if (g === 'A-') return 'warning'
+  if (g === 'B+' || g === 'B') return 'primary'
+  return 'info'
+}
 const majors = ref([])
-const query = reactive({ pageNo: 1, pageSize: 10, keyword: '', province: '', level: '', majorCode: '', initialExam: '' })
+const query = reactive({ pageNo: 1, pageSize: 10, keyword: '', province: '', level: '', eval: '', majorCode: '', initialExam: '' })
 
 function displayRegion(row) {
   const p = row.province ? String(row.province).trim() : ''
@@ -116,7 +134,7 @@ function displayRegion(row) {
 
 function search() { query.pageNo = 1; load() }
 function reset() {
-  Object.assign(query, { pageNo: 1, keyword: '', province: '', level: '', majorCode: '', initialExam: '' })
+  Object.assign(query, { pageNo: 1, keyword: '', province: '', level: '', eval: '', majorCode: '', initialExam: '' })
   load()
 }
 

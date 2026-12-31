@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS school_info (
     province    VARCHAR(30)  NOT NULL,
     city        VARCHAR(30),
     level       VARCHAR(30)  NOT NULL,
+    discipline_eval VARCHAR(8),
     type        VARCHAR(30),
     description VARCHAR(500),
     data_source VARCHAR(100) DEFAULT '研招网公开数据（示例口径）'

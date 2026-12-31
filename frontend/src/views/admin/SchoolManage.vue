@@ -24,6 +24,12 @@
         </template>
       </el-table-column>
       <el-table-column prop="type" label="类型" width="72" />
+      <el-table-column label="学科评估" width="70" align="center">
+        <template #default="{ row }">
+          <el-tag v-if="row.disciplineEval" size="small" :type="row.disciplineEval.startsWith('A') ? 'warning' : 'info'">{{ row.disciplineEval }}</el-tag>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="description" label="简介" min-width="200" show-overflow-tooltip />
       <el-table-column prop="dataSource" label="数据来源" width="128" show-overflow-tooltip />
       <el-table-column label="操作" width="112" :fixed="isNarrow ? false : 'right'">
@@ -60,6 +66,11 @@
         <el-form-item label="类型">
           <el-input v-model="form.type" placeholder="如 理工 / 综合 / 师范" style="width: 220px" />
         </el-form-item>
+        <el-form-item label="学科评估">
+          <el-select v-model="form.disciplineEval" style="width: 220px" clearable placeholder="未参评留空">
+            <el-option v-for="g in evalGrades" :key="g" :label="g" :value="g" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="简介">
           <el-input v-model="form.description" type="textarea" :rows="3" style="width: 420px" />
         </el-form-item>
@@ -94,8 +105,9 @@ const dialogVisible = ref(false)
 const editing = ref(false)
 const editId = ref(null)
 const form = reactive({
-  name: '', province: '', city: '', level: '普通', type: '', description: '', dataSource: '管理员录入'
+  name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '', description: '', dataSource: '管理员录入'
 })
+const evalGrades = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']
 
 function search() { query.pageNo = 1; load() }
 function reset() { Object.assign(query, { pageNo: 1, keyword: '' }); load() }
@@ -116,7 +128,7 @@ async function load() {
 function openCreate() {
   editing.value = false
   editId.value = null
-  Object.assign(form, { name: '', province: '', city: '', level: '普通', type: '', description: '', dataSource: '管理员录入' })
+  Object.assign(form, { name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '', description: '', dataSource: '管理员录入' })
   dialogVisible.value = true
 }
 
@@ -125,7 +137,7 @@ function openEdit(row) {
   editId.value = row.id
   Object.assign(form, {
     name: row.name, province: row.province, city: row.city, level: row.level,
-    type: row.type, description: row.description, dataSource: row.dataSource
+    type: row.type, disciplineEval: row.disciplineEval || '', description: row.description, dataSource: row.dataSource
   })
   dialogVisible.value = true
 }
