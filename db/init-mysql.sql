@@ -1253,3 +1253,56 @@ INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_lin
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (640,247,2026,340,50,50,90,NULL,NULL);
 INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (641,248,2026,355,50,50,90,NULL,NULL);
 -- [14所示例院校真实数据替换 END]
+
+-- [14校报录比与自划线历年线 START]
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (642,228,2025,325,50,40,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (643,228,2024,335,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (644,234,2025,369,50,50,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (645,234,2024,373,50,50,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (646,235,2025,353,55,55,85,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (647,235,2024,359,55,55,85,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (648,238,2025,347,50,50,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (649,238,2024,378,55,55,80,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (650,239,2025,352,45,45,70,501,75);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (651,239,2024,362,50,50,70,821,68);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (652,240,2025,356,45,45,70,479,104);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (653,240,2024,351,50,50,70,543,113);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (654,247,2025,335,50,50,90,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (655,247,2024,350,55,60,85,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (656,248,2025,320,50,50,85,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (657,248,2024,335,55,55,85,NULL,NULL);
+UPDATE admission_data SET apply_num=959, actual_num=114 WHERE id=590;
+UPDATE admission_data SET apply_num=498, actual_num=128 WHERE id=593;
+UPDATE admission_data SET apply_num=297, actual_num=36 WHERE id=597;
+UPDATE admission_data SET apply_num=331, actual_num=37 WHERE id=598;
+UPDATE admission_data SET apply_num=320, actual_num=64 WHERE id=603;
+UPDATE admission_data SET apply_num=352, actual_num=71 WHERE id=604;
+UPDATE admission_data SET apply_num=429, actual_num=133 WHERE id=606;
+UPDATE admission_data SET apply_num=436, actual_num=72 WHERE id=620;
+UPDATE admission_data SET apply_num=305, actual_num=93 WHERE id=621;
+UPDATE admission_data SET apply_num=671, actual_num=112 WHERE id=623;
+UPDATE admission_data SET apply_num=1156, actual_num=132 WHERE id=624;
+UPDATE admission_data SET apply_num=1107, actual_num=215 WHERE id=626;
+UPDATE admission_data SET apply_num=1519, actual_num=264 WHERE id=627;
+UPDATE admission_data SET apply_num=487, actual_num=99 WHERE id=629;
+UPDATE admission_data SET apply_num=406, actual_num=88 WHERE id=630;
+UPDATE admission_data SET apply_num=667, actual_num=101 WHERE id=632;
+UPDATE admission_data SET apply_num=491, actual_num=125 WHERE id=633;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为深研院计算机技术项目复试细则院线）' WHERE id=228;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院复试录取细则院线）' WHERE id=234;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院复试录取细则院线）' WHERE id=235;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院复试录取方案院线）' WHERE id=238;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院院线，单科执行校线）；2024-2026报录比：学校官方报考录取统计' WHERE id=239;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院院线，单科执行校线）；2024-2026报录比：学校官方报考录取统计' WHERE id=240;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院初试成绩基本要求院线）' WHERE id=247;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录（自划线院校；2024-2026复试线为计算机学院初试成绩基本要求院线）' WHERE id=248;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025报录比：统考录取取官方统计，报考数转引启航' WHERE id=226;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025报录比：统考录取取官方统计，报考数转引启航' WHERE id=227;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：机构转引（统考报考/统考录取）' WHERE id=229;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取数据（实考/录取）' WHERE id=231;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025报录比：学校官方报名录取统计（统考报名/录取含推免）' WHERE id=232;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方报考上线录取情况（一志愿报考/录取含推免）' WHERE id=241;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方报考上线录取情况（一志愿报考/录取含推免）' WHERE id=242;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取统计（网报确认/录取含推免）' WHERE id=243;
+UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025-2026报录比：学校官方录取统计（网报确认/录取含推免）' WHERE id=244;
+-- [14校报录比与自划线历年线 END]
