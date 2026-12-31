@@ -599,9 +599,10 @@ public class RecommendService {
                     tier, prob, window, (int) Math.round(s.wLine), ratioPart, predict));
         }
 
-        String linePart = s.recent.isEmpty() ? "暂无历史分数线数据"
+        List<AdmissionData> lineRows = s.recent.stream().filter(a -> a.getScoreLine() != null).toList();
+        String linePart = lineRows.isEmpty() ? "暂无历史分数线数据"
                 : String.format("%s复试线均值 %d 分（%s）", window, (int) s.avgLine,
-                s.recent.stream().map(a -> a.getYear() + ":" + a.getScoreLine())
+                lineRows.stream().map(a -> a.getYear() + ":" + a.getScoreLine())
                         .collect(Collectors.joining("、")));
         String relation = s.avgLine <= 0 ? "暂无分数线，暂无法评估分数风险"
                 : (predict >= s.avgLine

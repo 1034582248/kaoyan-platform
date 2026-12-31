@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS school_info (
     admission_site VARCHAR(200),
     type        VARCHAR(30),
     description VARCHAR(500),
-    data_source VARCHAR(100) DEFAULT '研招网公开数据（示例口径）'
+    data_source VARCHAR(100) DEFAULT '研招网公开数据'
 );
 
 CREATE TABLE IF NOT EXISTS major_enrollment (
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS major_enrollment (
     retest_note  VARCHAR(200),
     plan_num     INT,
     tuition      INT,
-    data_source  VARCHAR(100) DEFAULT '研招网公开数据（示例口径）',
+    data_source  VARCHAR(100) DEFAULT '研招网公开数据',
     UNIQUE KEY uk_enrollment (year, school_id, major_code)
 );
 

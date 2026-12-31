@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS school_info (
     admission_site VARCHAR(200),
     type        VARCHAR(30),
     description VARCHAR(500),
-    data_source VARCHAR(100) DEFAULT '研招网公开数据（示例口径）'
+    data_source VARCHAR(100) DEFAULT '研招网公开数据'
 );
 
 CREATE TABLE IF NOT EXISTS major_enrollment (
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS major_enrollment (
     retest_note  VARCHAR(200),
     plan_num     INT,
     tuition      INT,
-    data_source  VARCHAR(100) DEFAULT '研招网公开数据（示例口径）',
+    data_source  VARCHAR(100) DEFAULT '研招网公开数据',
     UNIQUE KEY uk_enrollment (year, school_id, major_code)
 );
 
@@ -150,102 +150,30 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_log_time ON sys_operation
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 
--- 种子数据（示例口径）。
+-- 种子数据（公开数据口径；14 所示例院校已于 2027-01-01 替换为真实数据）。
 -- 执行时机：由 SeedDataInitializer 在"空库首次启动"时导入一次，之后重启不再执行，
 -- 因此不会覆盖管理员在管理端做出的修改（H2 的 MERGE INTO ... KEY(id) 是"存在即 UPDATE"语义，
 -- 一旦每次启动都跑，管理端改动会被静默回滚）。
 -- MySQL 侧由 db/gen-mysql.py 转换为 INSERT IGNORE，同样不覆盖已有记录。
 -- 院校信息
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (1,'北京科技大学','北京','北京','211','B+','理工','教育部直属全国重点大学，双一流建设高校，计算机学科实力较强','研招网公开数据（示例口径）','https://www.ustb.edu.cn/','https://gs.ustb.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (2,'北京邮电大学','北京','北京','211','A','理工','信息科技特色高校，计算机与通信学科评估位居全国前列','研招网公开数据（示例口径）','https://www.bupt.edu.cn','https://yzb.bupt.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (3,'清华大学','北京','北京','985','A+','综合','顶尖综合研究型大学，计算机学科全国顶尖','研招网公开数据（示例口径）','https://www.tsinghua.edu.cn','https://yz.tsinghua.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (4,'北京交通大学','北京','北京','211','A-','理工','交通信息特色高校，计算机学科依托行业优势','研招网公开数据（示例口径）','https://www.bjtu.edu.cn/','http://yzb.bjtu.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (5,'华东师范大学','上海','上海','985','B+','师范','综合性研究型大学，软件与信息学科实力强','研招网公开数据（示例口径）','https://www.ecnu.edu.cn/','https://yjsy.ecnu.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (6,'上海大学','上海','上海','211','B','综合','上海市属重点大学，计算机学科发展迅速','研招网公开数据（示例口径）','https://www.shu.edu.cn/','https://yjszs.shu.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (7,'南京大学','江苏','南京','985','A','综合','综合性大学，计算机软件学科全国领先','研招网公开数据（示例口径）','https://www.nju.edu.cn/','https://yzb.nju.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (8,'苏州大学','江苏','苏州','211','B','综合','江苏省属重点综合性大学','研招网公开数据（示例口径）','https://www.suda.edu.cn/','https://yjs.suda.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (9,'浙江大学','浙江','杭州','985','A+','综合','综合性大学，计算机学科位居全国前列','研招网公开数据（示例口径）','https://www.zju.edu.cn/','http://grs.zju.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (10,'华南理工大学','广东','广州','985','B+','理工','工科强校，计算机学科在华南地区影响力大','研招网公开数据（示例口径）','https://www.scut.edu.cn/','https://yz.scut.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (11,'杭州电子科技大学','浙江','杭州','普通','B+','理工','电子信息特色高校，IT类就业口碑好','研招网公开数据（示例口径）','https://www.hdu.edu.cn/','https://grs.hdu.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (12,'深圳大学','广东','深圳','普通','B','综合','特区综合性大学，区位与产业优势明显','研招网公开数据（示例口径）','https://www.szu.edu.cn/','https://yz.szu.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (13,'武汉理工大学','湖北','武汉','211','B','理工','建材交通汽车行业特色高校','研招网公开数据（示例口径）','https://www.whut.edu.cn/','http://gd.whut.edu.cn/');
-INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (14,'电子科技大学','四川','成都','985','A','理工','电子信息领域排头兵，计算机学科评估A类','研招网公开数据（示例口径）','https://www.uestc.edu.cn/','https://yz.uestc.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (1,'北京科技大学','北京','北京','211','B+','理工','教育部直属全国重点大学，双一流建设高校，计算机学科实力较强','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.ustb.edu.cn/','https://gs.ustb.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (2,'北京邮电大学','北京','北京','211','A','理工','信息科技特色高校，计算机与通信学科评估位居全国前列','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.bupt.edu.cn','https://yzb.bupt.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (3,'清华大学','北京','北京','985','A+','综合','顶尖综合研究型大学，计算机学科全国顶尖','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.tsinghua.edu.cn','https://yz.tsinghua.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (4,'北京交通大学','北京','北京','211','A-','理工','交通信息特色高校，计算机学科依托行业优势','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.bjtu.edu.cn/','http://yzb.bjtu.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (5,'华东师范大学','上海','上海','985','B+','师范','综合性研究型大学，软件与信息学科实力强','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.ecnu.edu.cn/','https://yjsy.ecnu.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (6,'上海大学','上海','上海','211','B','综合','上海市属重点大学，计算机学科发展迅速','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.shu.edu.cn/','https://yjszs.shu.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (7,'南京大学','江苏','南京','985','A','综合','综合性大学，计算机软件学科全国领先','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.nju.edu.cn/','https://yzb.nju.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (8,'苏州大学','江苏','苏州','211','B','综合','江苏省属重点综合性大学','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.suda.edu.cn/','https://yjs.suda.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (9,'浙江大学','浙江','杭州','985','A+','综合','综合性大学，计算机学科位居全国前列','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.zju.edu.cn/','http://grs.zju.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (10,'华南理工大学','广东','广州','985','B+','理工','工科强校，计算机学科在华南地区影响力大','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.scut.edu.cn/','https://yz.scut.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (11,'杭州电子科技大学','浙江','杭州','普通','B+','理工','电子信息特色高校，IT类就业口碑好','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.hdu.edu.cn/','https://grs.hdu.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (12,'深圳大学','广东','深圳','普通','B','综合','特区综合性大学，区位与产业优势明显','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.szu.edu.cn/','https://yz.szu.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (13,'武汉理工大学','湖北','武汉','211','B','理工','建材交通汽车行业特色高校','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.whut.edu.cn/','http://gd.whut.edu.cn/');
+INSERT IGNORE INTO school_info (id,name,province,city,level,discipline_eval,type,description,data_source,official_site,admission_site) VALUES (14,'电子科技大学','四川','成都','985','A','理工','电子信息领域排头兵，计算机学科评估A类','中国研究生招生信息网院校库 + 中国教育在线院校库（2027-01-01 核验）','https://www.uestc.edu.cn/','https://yz.uestc.edu.cn/');
 
 -- 2026 年招生专业（示例数据：正式使用请以研招网当年简章为准；北科大口径与前期调研一致）
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (1,2026,1,'081200','计算机科学与技术','408 计算机学科专业基础','548 计算机综合（上机）','548 考纲与参考书官方未公布',45,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (2,2026,1,'085404','计算机技术','408 计算机学科专业基础','548 计算机综合（上机）','548 考纲与参考书官方未公布',60,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (3,2026,2,'081200','计算机科学与技术','408 计算机学科专业基础','综合面试（含程序设计能力考查）','复试大纲官方未公布',58,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (4,2026,3,'081200','计算机科学与技术','912 计算机专业基础综合（自命题）','复试综合考核（专业面试+综合笔试）','自命题大纲以院系通知为准',12,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (5,2026,4,'081200','计算机科学与技术','408 计算机学科专业基础','程序设计基础（上机）','复试大纲官方未公布',40,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (6,2026,5,'081200','计算机科学与技术','408 计算机学科专业基础','专业面试+上机实践','复试大纲官方未公布',30,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (7,2026,6,'081200','计算机科学与技术','408 计算机学科专业基础','综合面试（含上机）','复试大纲官方未公布',42,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (8,2026,7,'081200','计算机科学与技术','408 计算机学科专业基础','笔试（软件工程基础）+面试','复试大纲官方未公布',22,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (9,2026,8,'081200','计算机科学与技术','408 计算机学科专业基础','专业综合面试','复试大纲官方未公布',35,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (10,2026,9,'081200','计算机科学与技术','878 计算机专业基础（自命题）','上机+专业面试','自命题大纲以院系通知为准',45,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (11,2026,10,'081200','计算机科学与技术','408 计算机学科专业基础','上机+专业面试','复试大纲官方未公布',48,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (12,2026,11,'081200','计算机科学与技术','408 计算机学科专业基础','程序设计（上机）','复试大纲官方未公布',90,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (13,2026,12,'081200','计算机科学与技术','408 计算机学科专业基础','专业综合面试（含上机）','复试大纲官方未公布',50,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (14,2026,13,'081200','计算机科学与技术','408 计算机学科专业基础','专业笔试+面试','复试大纲官方未公布',55,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (15,2026,14,'081200','计算机科学与技术','408 计算机学科专业基础','专业面试+外语测试','复试大纲官方未公布',65,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (16,2026,2,'085404','计算机技术','408 计算机学科专业基础','综合面试（含程序设计能力考查）','复试大纲官方未公布',60,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (17,2026,14,'085404','计算机技术','408 计算机学科专业基础','专业面试+外语测试','复试大纲官方未公布',90,8000);
-INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition) VALUES (18,2026,11,'085404','电子信息（计算机技术方向）','408 计算机学科专业基础','程序设计（上机）','复试大纲官方未公布',120,8000);
 
 -- 近三年录取数据（enrollment_id 对应 2026 招生专业）
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (1,1,2023,315,38,45,70,520,38);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (2,1,2024,322,38,50,75,560,40);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (3,1,2025,318,38,48,75,610,42);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (4,2,2023,310,38,45,65,890,72);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (5,2,2024,315,38,50,70,950,78);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (6,2,2025,312,38,48,70,1020,82);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (7,3,2023,300,38,50,80,900,60);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (8,3,2024,310,38,50,80,1000,62);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (9,3,2025,305,38,50,80,1050,64);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (10,4,2023,370,50,55,90,300,12);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (11,4,2024,375,50,55,90,320,13);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (12,4,2025,372,50,55,90,335,14);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (13,5,2023,305,38,45,75,620,36);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (14,5,2024,312,38,48,75,660,38);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (15,5,2025,308,38,48,78,700,40);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (16,6,2023,330,45,50,90,480,28);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (17,6,2024,335,45,50,90,510,30);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (18,6,2025,333,45,50,90,520,31);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (19,7,2023,310,38,45,80,540,35);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (20,7,2024,315,38,48,80,580,37);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (21,7,2025,314,38,48,80,600,38);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (22,8,2023,350,50,55,90,420,22);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (23,8,2024,355,50,55,90,450,24);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (24,8,2025,352,50,55,90,470,25);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (25,9,2023,300,38,45,70,680,40);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (26,9,2024,308,38,45,75,720,42);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (27,9,2025,305,38,45,75,750,43);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (28,10,2023,360,50,55,90,800,45);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (29,10,2024,365,50,55,90,850,48);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (30,10,2025,363,50,55,90,880,50);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (31,11,2023,325,45,50,85,900,55);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (32,11,2024,330,45,50,85,940,58);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (33,11,2025,328,45,50,85,980,60);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (34,12,2023,295,38,45,70,1500,88);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (35,12,2024,302,38,45,75,1600,92);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (36,12,2025,300,38,45,75,1700,95);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (37,13,2023,290,38,42,65,1100,55);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (38,13,2024,295,38,45,70,1200,58);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (39,13,2025,293,38,45,70,1250,60);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (40,14,2023,305,38,45,75,950,52);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (41,14,2024,310,38,48,75,1000,55);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (42,14,2025,308,38,48,78,1050,57);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (43,15,2023,320,45,50,80,1200,70);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (44,15,2024,328,45,50,85,1300,74);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (45,15,2025,325,45,50,85,1350,78);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (46,16,2023,300,38,45,80,1500,110);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (47,16,2024,308,38,48,80,1600,115);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (48,16,2025,305,38,48,80,1700,118);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (49,17,2023,315,45,45,80,1800,140);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (50,17,2024,320,45,48,80,1900,150);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (51,17,2025,318,45,48,85,2000,155);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (52,18,2023,288,38,42,65,2200,180);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (53,18,2024,295,38,45,70,2400,195);
-INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (54,18,2025,292,38,45,70,2500,200);
 
 -- 资讯
 INSERT IGNORE INTO news_info (id,title,category,source,content,publish_time) VALUES (1,'2026 年全国硕士研究生招生考试报名时间公告','考试报名','研招网','2026 年全国硕士研究生招生考试网上预报名预计于 2025 年 9 月下旬进行，正式报名于 10 月进行。考生应在规定时间登录“中国研究生招生信息网”浏览报考须知，并按公告要求完成报名、网上确认与缴费。逾期不再补报。','2025-09-10 10:00:00');
@@ -1238,3 +1166,90 @@ UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专�
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（B区）；2025报录比：学校官网2025年报考录取统计' WHERE id=134;
 UPDATE major_enrollment SET data_source='中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）；2025报录比：学校官网2025年报考录取统计' WHERE id=131;
 
+
+-- [14所示例院校真实数据替换 START]
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (224,2026,1,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机与通信工程学院/自然语言处理（全日制）；专业：21(不含推免)；复试科目以招生单位复试办法为准',21,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (225,2026,1,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；人工智能学院/机器学习（全日制）；专业：4(不含推免)；复试科目以招生单位复试办法为准',4,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (226,2026,2,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院（国家示范性软件学院）/不区分研究方向（全日制）；专业：63(不含推免)；复试科目以招生单位复试办法为准',63,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (227,2026,2,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院（国家示范性软件学院）/不区分研究方向（全日制）；专业：103(不含推免)；复试科目以招生单位复试办法为准',103,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (228,2026,3,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；清华大学深圳国际研究生院/计算机技术（全日制）；研究方向：33(不含推免)；复试科目以招生单位复试办法为准',33,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为深圳国际研究生院计算机技术项目复试细则，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (229,2026,4,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/计算机软件与理论（全日制）；专业：26(不含推免)；复试科目以招生单位复试办法为准',26,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (230,2026,4,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/不区分研究方向（全日制）；专业：18(不含推免)；复试科目以招生单位复试办法为准',18,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (231,2026,5,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术（全日制）；研究方向：55(不含推免)；复试科目以招生单位复试办法为准',55,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (232,2026,6,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机工程与科学学院/智能技术与系统（全日制）；专业：50(不含推免)；复试科目以招生单位复试办法为准',50,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (233,2026,6,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机工程与科学学院/智能决策技术（非全日制）；专业：51(不含推免)；复试科目以招生单位复试办法为准',51,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (234,2026,7,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院/新型程序设计与软件方法学（全日制）；专业：9(不含推免)；复试科目以招生单位复试办法为准',9,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取细则，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (235,2026,7,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院/计算机技术（全日制）；专业：106(不含推免)；复试科目以招生单位复试办法为准',106,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取细则，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (236,2026,8,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/中文信息与自然语言处理（全日制）；专业：10(不含推免)；复试科目以招生单位复试办法为准',10,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (237,2026,8,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术（全日制）；专业：10(不含推免)；复试科目以招生单位复试办法为准',10,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (238,2026,9,'085400','电子信息','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与技术学院/计算机技术（全日制）；专业：115(不含推免)；复试科目以招生单位复试办法为准',115,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院复试录取方案，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (239,2026,10,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与工程学院/人工智能（全日制）；专业：10(不含推免)；复试科目以招生单位复试办法为准',10,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院院线，单科执行校线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (240,2026,10,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与工程学院/不区分研究方向（全日制）；专业：14(不含推免)；复试科目以招生单位复试办法为准',14,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院院线，单科执行校线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (241,2026,11,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院/不区分研究方向（全日制）；专业：94(不含推免)；复试科目以招生单位复试办法为准',94,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (242,2026,11,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机学院/不区分研究方向（全日制）；专业：189(不含推免)；复试科目以招生单位复试办法为准',189,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (243,2026,12,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机与软件学院/常规方向（全日制）；专业：32(不含推免)；复试科目以招生单位复试办法为准',32,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (244,2026,12,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机与软件学院/不区分方向（全日制）；专业：50(不含推免)；复试科目以招生单位复试办法为准',50,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (245,2026,13,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；人工智能学院/智能方法与智能系统（全日制）；专业：10(不含推免)；复试科目以招生单位复试办法为准',10,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (246,2026,13,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 204 英语（二） / 302 数学（二） / 408 计算机学科专业基础；人工智能学院/不区分研究方向（全日制）；专业：63(不含推免)；复试科目以招生单位复试办法为准',63,NULL,'中国研究生招生信息网2026专业目录；复试线为教育部2024-2026国家线（A区）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (247,2026,14,'081200','计算机科学与技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与工程学院/不区分招生方向（全日制）；研究方向：63(不含推免)；复试科目以招生单位复试办法为准',63,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院2026初试成绩基本要求，院线）');
+INSERT IGNORE INTO major_enrollment (id,year,school_id,major_code,major_name,initial_exam,retest_exam,retest_note,plan_num,tuition,data_source) VALUES (248,2026,14,'085404','计算机技术','408 计算机学科专业基础','以招生单位当年复试办法为准','初试科目：101 思想政治理论 / 201 英语（一） / 301 数学（一） / 408 计算机学科专业基础；计算机科学与工程学院/不区分招生方向（全日制）；研究方向：98(不含推免)；复试科目以招生单位复试办法为准',98,NULL,'中国研究生招生信息网2026专业目录（自划线院校；2026复试线为计算机学院2026初试成绩基本要求，院线）');
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (583,224,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (584,224,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (585,224,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (586,225,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (587,225,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (588,225,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (589,226,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (590,226,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (591,226,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (592,227,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (593,227,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (594,227,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (595,228,2026,330,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (596,229,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (597,229,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (598,229,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (599,230,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (600,230,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (601,230,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (602,231,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (603,231,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (604,231,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (605,232,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (606,232,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (607,232,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (608,233,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (609,233,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (610,233,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (611,234,2026,371,50,50,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (612,235,2026,367,55,55,85,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (613,236,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (614,236,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (615,236,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (616,237,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (617,237,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (618,237,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (619,238,2026,377,50,50,75,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (620,239,2026,366,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (621,240,2026,348,50,50,70,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (622,241,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (623,241,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (624,241,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (625,242,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (626,242,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (627,242,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (628,243,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (629,243,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (630,243,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (631,244,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (632,244,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (633,244,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (634,245,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (635,245,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (636,245,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (637,246,2024,273,37,37,56,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (638,246,2025,260,34,34,51,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (639,246,2026,264,35,35,53,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (640,247,2026,340,50,50,90,NULL,NULL);
+INSERT IGNORE INTO admission_data (id,enrollment_id,year,score_line,politics_line,english_line,major_line,apply_num,actual_num) VALUES (641,248,2026,355,50,50,90,NULL,NULL);
+-- [14所示例院校真实数据替换 END]
