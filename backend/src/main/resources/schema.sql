@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS school_info (
     province    VARCHAR(30)  NOT NULL,
     city        VARCHAR(30),
     level       VARCHAR(30)  NOT NULL,
-    discipline_eval VARCHAR(8),
+    -- 学科评估「学科代码:档位」结构，多学科分号分隔（如 0812:A+；兼容历史纯档位值）
+    discipline_eval VARCHAR(200),
     official_site VARCHAR(200),
     admission_site VARCHAR(200),
     type        VARCHAR(30),
@@ -56,7 +57,13 @@ ALTER TABLE major_enrollment ADD COLUMN IF NOT EXISTS yjxkmc VARCHAR(50);
 ALTER TABLE major_enrollment ALTER COLUMN retest_note SET DATA TYPE VARCHAR(500);
 ALTER TABLE major_enrollment DROP CONSTRAINT IF EXISTS uk_enrollment;
 ALTER TABLE major_enrollment ADD CONSTRAINT IF NOT EXISTS uk_enrollment UNIQUE (year, school_id, major_code, dwzymc, xxfs);
+-- 阶段三：学科评估字段通用化——加宽列并补 0812: 学科前缀（幂等，见下方通用 UPDATE）
+ALTER TABLE school_info ALTER COLUMN discipline_eval SET DATA TYPE VARCHAR(200);
 -- [/H2-ONLY]
+
+-- 学科评估通用化：历史纯档位值（如 A+）补学科前缀 0812:（第四轮评估计算机科学与技术），已成为 0812:X/多学科格式的行跳过
+UPDATE school_info SET discipline_eval = CONCAT('0812:', discipline_eval)
+WHERE discipline_eval IS NOT NULL AND discipline_eval <> '' AND discipline_eval NOT LIKE '%:%';
 
 -- 门类回填：按专业代码前缀映射（幂等，仅补 NULL；存量计算机类行与历史补录行适用）
 UPDATE major_enrollment SET mldm='08', mlmc='工学' WHERE mldm IS NULL AND major_code LIKE '08%';

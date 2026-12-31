@@ -1,6 +1,7 @@
 package com.kaoyan.platform.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.kaoyan.platform.dto.MajorOption;
 import com.kaoyan.platform.entity.MajorEnrollment;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -8,6 +9,36 @@ import org.apache.ibatis.annotations.Select;
 import java.util.List;
 
 public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
+
+    /**
+     * 专业选项搜索（意向页专业搜索选择器）：在 SQL 侧按专业代码/名称模糊过滤、按门类过滤，
+     * 按专业代码去重后按覆盖院校数降序返回，避免把全量专业行加载进内存。
+     *
+     * @param keyword 专业代码或名称关键词，可为空
+     * @param mldm    门类代码（如 08），可为空
+     * @param limit   返回上限
+     */
+    @Select("""
+            <script>
+            SELECT major_code, MIN(major_name) AS major_name, MIN(mldm) AS mldm, MIN(mlmc) AS mlmc,
+                   COUNT(DISTINCT school_id) AS school_count
+            FROM major_enrollment
+            <where>
+              <if test="keyword != null and keyword != ''">
+                AND (major_code LIKE CONCAT('%', CONCAT(#{keyword}, '%'))
+                     OR major_name LIKE CONCAT('%', CONCAT(#{keyword}, '%')))
+              </if>
+              <if test="mldm != null and mldm != ''">
+                AND mldm = #{mldm}
+              </if>
+            </where>
+            GROUP BY major_code
+            ORDER BY school_count DESC, major_code ASC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<MajorOption> searchMajorOptions(@Param("keyword") String keyword, @Param("mldm") String mldm,
+                                          @Param("limit") int limit);
 
     /**
      * 推荐召回：按专业代码前缀在 SQL 侧过滤，同校同专业只保留最新年度一行（同年份优先全日制、id 小者），

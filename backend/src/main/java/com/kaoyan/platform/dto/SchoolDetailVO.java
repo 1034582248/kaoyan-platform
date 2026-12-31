@@ -19,6 +19,16 @@ public class SchoolDetailVO {
         private Integer year;
         private String majorCode;
         private String majorName;
+        /** 培养单位（院系） */
+        private String dwzymc;
+        /** 学习方式：全日制/非全日制 */
+        private String xxfs;
+        /** 门类代码/名称（如 08 / 工学） */
+        private String mldm;
+        private String mlmc;
+        /** 一级学科代码/名称（如 0812 / 计算机科学与技术） */
+        private String yjxkdm;
+        private String yjxkmc;
         private String initialExam;
         private String retestExam;
         private String retestNote;

@@ -186,6 +186,10 @@ public class EnrollmentExcelService {
                     e.setTuition(parseInt(cell(row, 8, formatter)));
                     String source = cell(row, 9, formatter);
                     e.setDataSource(source.isBlank() ? "Excel 导入" : source);
+                    // 门类按专业代码自动推导（全量化阶段三：供列表筛选与详情分组使用）
+                    String gate = MajorEnrollment.gateOf(majorCode);
+                    e.setMldm(gate);
+                    e.setMlmc(MajorEnrollment.gateName(gate));
                     enrollmentMapper.insert(e);
                     success++;
                 } catch (Exception ex) {

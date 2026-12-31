@@ -13,9 +13,16 @@
       </div>
 
       <el-form :model="form" :rules="rules" ref="formRef" label-width="130px" size="large" class="intent-form">
+        <el-form-item label="目标门类">
+          <el-select v-model="gateFilter" placeholder="全部门类（用于筛选专业）" clearable class="field" @change="onGateChange">
+            <el-option v-for="d in mldmOptions" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="目标专业" prop="majorCode">
-          <el-select v-model="form.majorCode" placeholder="选择目标专业" class="field">
-            <el-option v-for="d in majors" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
+          <el-select v-model="form.majorCode" filterable remote clearable :remote-method="searchMajors"
+            :loading="majorLoading" placeholder="输入专业代码或名称搜索（如 计算机）" class="field" @change="onMajorChange">
+            <el-option v-for="o in majorOptions" :key="o.majorCode" :value="o.majorCode"
+              :label="majorLabel(o)" />
           </el-select>
         </el-form-item>
         <el-form-item label="本科院校">
@@ -37,8 +44,7 @@
         </el-form-item>
         <el-form-item label="期望初试科目">
           <el-select v-model="form.expectExam" placeholder="不限" clearable class="field">
-            <el-option label="408 统考" value="408 计算机学科专业基础" />
-            <el-option label="自命题" value="自命题" />
+            <el-option v-for="d in examTypes" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
           </el-select>
         </el-form-item>
         <el-form-item class="form-actions">
@@ -62,7 +68,11 @@ const formRef = ref()
 const saving = ref(false)
 const provinces = ref([])
 const levels = ref([])
-const majors = ref([])
+const examTypes = ref([])
+const mldmOptions = ref([])
+const gateFilter = ref('')
+const majorOptions = ref([])
+const majorLoading = ref(false)
 const form = reactive({
   majorCode: '', majorName: '', undergradSchool: '', predictScore: 320,
   targetRegion: '', preferLevel: '', expectExam: ''
@@ -72,13 +82,50 @@ const rules = {
   predictScore: [{ required: true, message: '请填写预估初试成绩', trigger: 'change' }]
 }
 
+function majorLabel(o) {
+  const extra = o.schoolCount ? `（${o.schoolCount} 所院校）` : ''
+  return `${o.majorCode} ${o.majorName}${extra}`
+}
+
+async function searchMajors(keyword) {
+  majorLoading.value = true
+  try {
+    const list = await request.get('/dicts/major-options', {
+      params: { keyword: keyword || undefined, mldm: gateFilter.value || undefined, limit: 50 }
+    })
+    majorOptions.value = list || []
+  } finally {
+    majorLoading.value = false
+  }
+}
+
+function onGateChange() {
+  // 门类切换后清空已选专业，按新门类重新拉取候选
+  form.majorCode = ''
+  form.majorName = ''
+  searchMajors('')
+}
+
+function onMajorChange(code) {
+  const hit = majorOptions.value.find(o => o.majorCode === code)
+  if (hit) {
+    form.majorName = hit.majorName
+    // 反向带出门类，便于下次打开时筛选保持一致
+    if (hit.mldm) gateFilter.value = hit.mldm
+  } else if (!code) {
+    form.majorName = ''
+  }
+}
+
 async function load() {
-  const [p, l, m] = await Promise.all([
-    request.get('/dicts/province'), request.get('/dicts/level'), request.get('/dicts/major')
+  const [p, l, e, g] = await Promise.all([
+    request.get('/dicts/province'), request.get('/dicts/level'),
+    request.get('/dicts/examType'), request.get('/dicts/mldm')
   ])
   provinces.value = p
   levels.value = l
-  majors.value = m
+  examTypes.value = e
+  mldmOptions.value = g
   const intent = await request.get('/intent')
   if (intent) {
     Object.assign(form, {
@@ -91,14 +138,24 @@ async function load() {
       expectExam: intent.expectExam || ''
     })
   }
+  // 预填当前专业选项（否则已保存的意向只显示裸代码）
+  if (form.majorCode) {
+    majorOptions.value = [{
+      majorCode: form.majorCode,
+      majorName: form.majorName || '已选专业',
+      mldm: form.majorCode ? form.majorCode.slice(0, 2) : '',
+      schoolCount: 0
+    }]
+  } else {
+    searchMajors('')
+  }
 }
 
 async function save() {
   await formRef.value.validate()
-  const major = majors.value.find(m => m.dictValue === form.majorCode)
   saving.value = true
   try {
-    await request.post('/intent', { ...form, majorName: major ? major.dictLabel.split(' ')[1] || form.majorName : form.majorName })
+    await request.post('/intent', { ...form })
     ElMessage.success('报考意向已保存')
   } finally {
     saving.value = false

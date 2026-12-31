@@ -180,6 +180,16 @@ public class EnrollmentAdminService {
         to.setPlanNum(from.getPlanNum());
         to.setTuition(from.getTuition());
         to.setDataSource(from.getDataSource());
+        // 全量化阶段三：门类/学习方式/培养单位随行保存；门类未填时按专业代码前 2 位自动推导
+        to.setDwzymc(from.getDwzymc() == null ? "" : from.getDwzymc().trim());
+        to.setXxfs(from.getXxfs() == null || from.getXxfs().isBlank() ? "全日制" : from.getXxfs().trim());
+        String gate = from.getMldm() == null || from.getMldm().isBlank()
+                ? MajorEnrollment.gateOf(from.getMajorCode()) : from.getMldm().trim();
+        to.setMldm(gate);
+        to.setMlmc(from.getMlmc() != null && !from.getMlmc().isBlank()
+                ? from.getMlmc().trim() : MajorEnrollment.gateName(gate));
+        to.setYjxkdm(from.getYjxkdm() == null || from.getYjxkdm().isBlank() ? null : from.getYjxkdm().trim());
+        to.setYjxkmc(from.getYjxkmc() == null || from.getYjxkmc().isBlank() ? null : from.getYjxkmc().trim());
     }
 
     private void validate(MajorEnrollment form) {

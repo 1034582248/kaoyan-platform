@@ -8,7 +8,9 @@
             <el-tag :type="detail.school.level === '985' ? 'danger' : detail.school.level === '211' ? 'warning' : 'info'" class="school-level">
               {{ detail.school.level }}
             </el-tag>
-            <el-tag v-if="detail.school.disciplineEval" type="warning" effect="plain" class="school-level">计算机学科评估 {{ detail.school.disciplineEval }}</el-tag>
+            <el-tag v-for="(ev, i) in evalEntries" :key="i" type="warning" effect="plain" class="school-level">
+              {{ evalTagLabel(ev) }}
+            </el-tag>
           </h2>
           <p class="text-secondary school-sub">{{ subtitle }}</p>
           <div v-if="detail.school.officialSite || detail.school.admissionSite" class="school-links">
@@ -32,45 +34,95 @@
 
     <div class="detail-grid">
       <el-card class="page-card">
-        <template #header><span>历年录取数据</span></template>
+        <template #header>
+          <div class="card-head">
+            <span>历年录取数据</span>
+            <el-input v-if="detail.enrollments.length" v-model="majorKeyword" placeholder="搜索专业代码 / 名称 / 学院"
+              clearable size="small" class="major-search">
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+          </div>
+        </template>
         <el-empty v-if="!detail.enrollments.length" description="暂无招生与录取数据" :image-size="80" />
-        <el-tabs v-else v-model="activeTab" class="enroll-tabs">
-          <el-tab-pane v-for="e in detail.enrollments" :key="e.id"
-            :label="e.year + ' ' + e.majorCode" :name="String(e.id)">
-            <div class="enroll-summary">
-              <el-descriptions :column="isNarrow ? 1 : 2" border size="small">
-                <el-descriptions-item label="招生年度">{{ e.year }}</el-descriptions-item>
-                <el-descriptions-item label="专业代码">{{ e.majorCode }}</el-descriptions-item>
-                <el-descriptions-item label="专业名称">{{ e.majorName }}</el-descriptions-item>
-                <el-descriptions-item label="拟招生人数">{{ e.planNum }} 人</el-descriptions-item>
-                <el-descriptions-item label="初试科目">{{ e.initialExam }}</el-descriptions-item>
-                <el-descriptions-item label="复试科目">
-                  {{ e.retestExam }}
-                  <el-tooltip :content="e.retestNote" placement="top">
-                    <el-tag size="small" type="warning" class="note-tag">考纲说明</el-tag>
-                  </el-tooltip>
-                </el-descriptions-item>
-                <el-descriptions-item label="学费">{{ e.tuition ? e.tuition + ' 元/年' : '—' }}</el-descriptions-item>
-                <el-descriptions-item label="近三年均分线">{{ e.avgScoreLine ? e.avgScoreLine + ' 分' : '—' }}</el-descriptions-item>
-                <el-descriptions-item label="数据来源" :span="isNarrow ? 1 : 2">{{ e.dataSource || '—' }}</el-descriptions-item>
-              </el-descriptions>
-            </div>
-            <el-table :data="e.admissions" size="small" border class="mt16 adm-table">
-              <el-table-column prop="year" label="年份" width="70" align="center" />
-              <el-table-column prop="scoreLine" label="复试线" width="80" align="center">
-                <template #default="{ row }">{{ row.scoreLine ?? '—' }}</template>
-              </el-table-column>
-              <el-table-column prop="politicsLine" label="政治" width="70" align="center" />
-              <el-table-column prop="englishLine" label="英语" width="70" align="center" />
-              <el-table-column prop="majorLine" label="专业课" width="80" align="center" />
-              <el-table-column prop="applyNum" label="报考人数" width="90" align="center" />
-              <el-table-column prop="actualNum" label="录取人数" width="90" align="center" />
-              <el-table-column label="报录比" align="center">
-                <template #default="{ row }">{{ row.actualNum ? (row.applyNum / row.actualNum).toFixed(1) + ':1' : '—' }}</template>
-              </el-table-column>
-            </el-table>
-          </el-tab-pane>
-        </el-tabs>
+        <template v-else>
+          <el-empty v-if="!visibleGroups.length" :description="`未找到匹配「${majorKeyword}」的专业`" :image-size="72" />
+          <el-tabs v-else v-model="activeGroup" class="enroll-tabs group-tabs">
+            <el-tab-pane v-for="g in visibleGroups" :key="g.key"
+              :label="`${g.label}（${g.items.length}）`" :name="g.key">
+              <div v-if="g.items.length > 1" class="enroll-pick">
+                <span class="pick-label">选择专业</span>
+                <el-select :model-value="currentEnrollment ? String(currentEnrollment.id) : ''"
+                  filterable placeholder="按代码 / 名称 / 学院筛选专业" class="pick-select"
+                  @update:model-value="v => { selectedId = v }">
+                  <el-option v-for="e in g.items" :key="e.id" :label="optionLabel(e)" :value="String(e.id)" />
+                </el-select>
+              </div>
+              <template v-if="currentEnrollment">
+                <div class="enroll-summary">
+                  <el-descriptions :column="isNarrow ? 1 : 2" border size="small">
+                    <el-descriptions-item label="招生年度">{{ currentEnrollment.year }}</el-descriptions-item>
+                    <el-descriptions-item label="专业代码">{{ currentEnrollment.majorCode }}</el-descriptions-item>
+                    <el-descriptions-item label="专业名称">{{ currentEnrollment.majorName }}</el-descriptions-item>
+                    <el-descriptions-item label="门类">
+                      {{ currentEnrollment.mldm ? `${currentEnrollment.mldm} ${currentEnrollment.mlmc || ''}`.trim() : EMPTY_TEXT }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="培养单位">{{ currentEnrollment.dwzymc || '学校未公布' }}</el-descriptions-item>
+                    <el-descriptions-item label="学习方式">{{ currentEnrollment.xxfs || '全日制' }}</el-descriptions-item>
+                    <el-descriptions-item label="拟招生人数">
+                      {{ currentEnrollment.planNum != null ? currentEnrollment.planNum + ' 人' : EMPTY_TEXT }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="初试科目">{{ currentEnrollment.initialExam }}</el-descriptions-item>
+                    <el-descriptions-item label="复试科目">
+                      {{ currentEnrollment.retestExam }}
+                      <el-tooltip :content="currentEnrollment.retestNote" placement="top">
+                        <el-tag size="small" type="warning" class="note-tag">考纲说明</el-tag>
+                      </el-tooltip>
+                    </el-descriptions-item>
+                    <el-descriptions-item label="学费">
+                      <span v-if="currentEnrollment.tuition">{{ currentEnrollment.tuition }} 元/年</span>
+                      <span v-else class="no-data">{{ EMPTY_TEXT }}</span>
+                    </el-descriptions-item>
+                    <el-descriptions-item label="近三年均分线">
+                      <span v-if="currentEnrollment.avgScoreLine">{{ currentEnrollment.avgScoreLine }} 分</span>
+                      <span v-else class="no-data">{{ EMPTY_TEXT }}</span>
+                    </el-descriptions-item>
+                    <el-descriptions-item label="数据来源" :span="isNarrow ? 1 : 2">{{ currentEnrollment.dataSource || '—' }}</el-descriptions-item>
+                  </el-descriptions>
+                </div>
+                <el-table :data="currentEnrollment.admissions" size="small" border class="mt16 adm-table">
+                  <el-table-column prop="year" label="年份" width="70" align="center" />
+                  <el-table-column prop="scoreLine" label="复试线" width="106" align="center">
+                    <template #default="{ row }">
+                      <span v-if="row.scoreLine != null">{{ row.scoreLine }}</span>
+                      <span v-else class="no-data">{{ EMPTY_TEXT }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="politicsLine" label="政治" width="70" align="center">
+                    <template #default="{ row }">{{ row.politicsLine ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="englishLine" label="英语" width="70" align="center">
+                    <template #default="{ row }">{{ row.englishLine ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="majorLine" label="专业课" width="80" align="center">
+                    <template #default="{ row }">{{ row.majorLine ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="applyNum" label="报考人数" width="90" align="center">
+                    <template #default="{ row }">{{ row.applyNum ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="actualNum" label="录取人数" width="90" align="center">
+                    <template #default="{ row }">{{ row.actualNum ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column label="报录比" min-width="104" align="center">
+                    <template #default="{ row }">
+                      <span v-if="row.actualNum && row.applyNum">{{ (row.applyNum / row.actualNum).toFixed(1) + ':1' }}</span>
+                      <span v-else class="no-data">{{ EMPTY_TEXT }}</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </template>
+            </el-tab-pane>
+          </el-tabs>
+        </template>
       </el-card>
 
       <el-card class="page-card chart-card">
@@ -86,17 +138,22 @@
 import { onBeforeUnmount, onMounted, ref, watch, nextTick, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Link } from '@element-plus/icons-vue'
+import { Link, Search } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import request from '../api'
 import { useIsNarrow } from '../composables/useIsNarrow'
+import { parseEval, evalTagLabel } from '../utils/eval'
 
 const isNarrow = useIsNarrow()
+/** 官方未公布/查证不到的数据统一口径 */
+const EMPTY_TEXT = '暂无官方数据'
 
 const route = useRoute()
 const router = useRouter()
 const detail = ref(null)
-const activeTab = ref('')
+const majorKeyword = ref('')
+const activeGroup = ref('')
+const selectedId = ref('')
 const chartRef = ref()
 let chart = null
 
@@ -114,19 +171,79 @@ const subtitle = computed(() => {
   return [parts.join(' · '), s.description].filter(Boolean).join(' · ')
 })
 
+const evalEntries = computed(() => parseEval(detail.value?.school?.disciplineEval))
+
+/** 招生专业按门类分组（门类升序；组内保持后端顺序：年度倒序、专业代码升序） */
+const groups = computed(() => {
+  const list = detail.value?.enrollments || []
+  const map = new Map()
+  for (const e of list) {
+    const gate = e.mldm || 'ZZ'
+    if (!map.has(gate)) {
+      map.set(gate, {
+        key: gate,
+        label: e.mldm ? `${e.mldm} ${e.mlmc || ''}`.trim() : '其他门类',
+        items: []
+      })
+    }
+    map.get(gate).items.push(e)
+  }
+  return Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key))
+})
+
+/** 页内专业搜索：按专业代码/名称/学院/初试科目过滤分组内专业，空组隐藏 */
+const visibleGroups = computed(() => {
+  const kw = majorKeyword.value.trim().toLowerCase()
+  if (!kw) return groups.value
+  return groups.value
+    .map(g => ({
+      ...g,
+      items: g.items.filter(e => [e.majorCode, e.majorName, e.dwzymc, e.initialExam]
+        .filter(Boolean).some(t => String(t).toLowerCase().includes(kw)))
+    }))
+    .filter(g => g.items.length > 0)
+})
+
+const currentGroup = computed(() =>
+  visibleGroups.value.find(g => g.key === activeGroup.value) || visibleGroups.value[0] || null)
+const currentGroupItems = computed(() => currentGroup.value?.items || [])
+
 const currentEnrollment = computed(() => {
-  if (!detail.value) return null
-  return detail.value.enrollments.find(e => String(e.id) === activeTab.value) || detail.value.enrollments[0]
+  const items = currentGroupItems.value
+  if (!items.length) return null
+  return items.find(e => String(e.id) === selectedId.value) || items[0]
 })
 
 const currentAdmissions = computed(() => currentEnrollment.value?.admissions || [])
 
+function optionLabel(e) {
+  const parts = [`${e.year} · ${e.majorCode} ${e.majorName}`]
+  if (e.dwzymc) parts.push(e.dwzymc)
+  if (e.xxfs && e.xxfs !== '全日制') parts.push(e.xxfs)
+  return parts.join(' · ')
+}
+
 async function load() {
   detail.value = await request.get(`/schools/${route.params.id}`)
-  activeTab.value = detail.value.enrollments.length ? String(detail.value.enrollments[0].id) : ''
+  majorKeyword.value = ''
+  const first = groups.value[0]
+  activeGroup.value = first ? first.key : ''
+  selectedId.value = first && first.items[0] ? String(first.items[0].id) : ''
   await nextTick()
   renderChart()
 }
+
+watch(visibleGroups, vg => {
+  if (!vg.length) return
+  if (!vg.some(g => g.key === activeGroup.value)) {
+    activeGroup.value = vg[0].key
+  }
+})
+
+watch(() => currentEnrollment.value?.id, async () => {
+  await nextTick()
+  renderChart()
+})
 
 function renderChart() {
   if (!currentEnrollment.value) {
@@ -224,6 +341,13 @@ async function exportReport() {
     // 推荐页填写过预估分则带上，报告内自动输出加权复试线 / 录取概率 / 冲稳保梯度
     const saved = Number(localStorage.getItem('recommendScore'))
     const params = saved > 0 ? { score: saved } : {}
+    // 带上报考意向中的目标专业：报告第二节按门类分节时优先列示同专业类相关专业
+    try {
+      const intent = await request.get('/intent')
+      if (intent?.majorCode) params.majorCode = intent.majorCode
+    } catch (e) {
+      // 未填写意向或接口异常时不带意向专业，报告仍可正常导出
+    }
     const blob = await request.get(`/schools/${route.params.id}/report`, { params, responseType: 'blob' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -255,7 +379,6 @@ function handleResize() {
   if (chart) chart.resize()
 }
 
-watch(activeTab, () => renderChart())
 window.addEventListener('resize', handleResize)
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
@@ -331,6 +454,12 @@ onMounted(load)
   gap: 18px;
   align-items: start;
 }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.major-search { width: 240px; max-width: 100%; }
+.enroll-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.pick-label { font-size: 13px; color: var(--c-text-2); font-weight: 500; flex-shrink: 0; }
+.pick-select { width: 420px; max-width: 100%; }
+.no-data { color: var(--c-text-3); font-size: 12px; }
 .enroll-summary { margin-top: 2px; }
 .note-tag { margin-left: 6px; }
 .enroll-tabs :deep(.el-tabs__header) { margin-bottom: 16px; }

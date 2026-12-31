@@ -45,6 +45,30 @@ public class MajorEnrollment {
     /** 数据来源标注 */
     private String dataSource;
 
+    /** 研招网学科门类（代码→名称） */
+    private static final java.util.Map<String, String> GATE_NAMES = java.util.Map.ofEntries(
+            java.util.Map.entry("01", "哲学"), java.util.Map.entry("02", "经济学"),
+            java.util.Map.entry("03", "法学"), java.util.Map.entry("04", "教育学"),
+            java.util.Map.entry("05", "文学"), java.util.Map.entry("06", "历史学"),
+            java.util.Map.entry("07", "理学"), java.util.Map.entry("08", "工学"),
+            java.util.Map.entry("09", "农学"), java.util.Map.entry("10", "医学"),
+            java.util.Map.entry("11", "军事学"), java.util.Map.entry("12", "管理学"),
+            java.util.Map.entry("13", "艺术学"), java.util.Map.entry("14", "交叉学科"));
+
+    /** 按专业代码前 2 位推导门类代码（如 081200→08）；非标准门类返回 null */
+    public static String gateOf(String majorCode) {
+        if (majorCode == null || majorCode.length() < 2) {
+            return null;
+        }
+        String gate = majorCode.substring(0, 2);
+        return GATE_NAMES.containsKey(gate) ? gate : null;
+    }
+
+    /** 门类代码→名称（如 08→工学） */
+    public static String gateName(String gate) {
+        return gate == null ? null : GATE_NAMES.get(gate);
+    }
+
     public String uniqueKey() {
         return year + "+" + schoolId + "+" + majorCode + "+" + (dwzymc == null ? "" : dwzymc)
                 + "+" + (xxfs == null || xxfs.isEmpty() ? "全日制" : xxfs);

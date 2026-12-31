@@ -24,9 +24,10 @@
         </template>
       </el-table-column>
       <el-table-column prop="type" label="类型" width="72" />
-      <el-table-column label="学科评估" width="70" align="center">
+      <el-table-column label="学科评估" width="110" align="center">
         <template #default="{ row }">
-          <el-tag v-if="row.disciplineEval" size="small" :type="row.disciplineEval.startsWith('A') ? 'warning' : 'info'">{{ row.disciplineEval }}</el-tag>
+          <el-tag v-if="row.disciplineEval" size="small" :type="evalGradeOf(row.disciplineEval).startsWith('A') ? 'warning' : 'info'"
+            :title="evalFullTitle(row.disciplineEval)">{{ evalGradeOf(row.disciplineEval) || '—' }}</el-tag>
           <span v-else>—</span>
         </template>
       </el-table-column>
@@ -67,9 +68,11 @@
           <el-input v-model="form.type" placeholder="如 理工 / 综合 / 师范" style="width: 220px" />
         </el-form-item>
         <el-form-item label="学科评估">
-          <el-select v-model="form.disciplineEval" style="width: 220px" clearable placeholder="未参评留空">
+          <el-input v-model="form.evalSubject" placeholder="学科代码，如 0812" style="width: 150px" />
+          <el-select v-model="form.evalGrade" style="width: 130px; margin-left: 8px" clearable placeholder="档位（未参评留空）">
             <el-option v-for="g in evalGrades" :key="g" :label="g" :value="g" />
           </el-select>
+          <div class="eval-hint">保存为「学科代码:档位」，如 0812:A+；多学科可直接在学科代码框写 0812:A+;0835:B 并留空档位</div>
         </el-form-item>
         <el-form-item label="简介">
           <el-input v-model="form.description" type="textarea" :rows="3" style="width: 420px" />
@@ -96,6 +99,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../api'
+import { parseEval, evalGradeOf, evalFullTitle } from '../../utils/eval'
 import { useIsNarrow } from '../../composables/useIsNarrow'
 
 const isNarrow = useIsNarrow()
@@ -111,10 +115,35 @@ const dialogVisible = ref(false)
 const editing = ref(false)
 const editId = ref(null)
 const form = reactive({
-  name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '',
+  name: '', province: '', city: '', level: '普通', type: '',
+  evalSubject: '0812', evalGrade: '',
   officialSite: '', admissionSite: '', description: '', dataSource: '管理员录入'
 })
 const evalGrades = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']
+
+/** 表单「学科代码 + 档位」→ 存储串「学科代码:档位」；多学科直填时档位留空、原样保存 */
+function composeEval() {
+  const subject = (form.evalSubject || '').trim()
+  const grade = (form.evalGrade || '').trim()
+  if (!grade) return subject
+  if (!subject) return `0812:${grade}`
+  const base = subject.includes(':') ? subject.split(';')[0].split(':')[0].trim() : subject
+  return `${base || '0812'}:${grade}`
+}
+
+function fillEval(raw) {
+  const entries = parseEval(raw)
+  if (entries.length === 1) {
+    form.evalSubject = entries[0].code
+    form.evalGrade = entries[0].grade
+  } else if (entries.length > 1) {
+    form.evalSubject = raw
+    form.evalGrade = ''
+  } else {
+    form.evalSubject = '0812'
+    form.evalGrade = ''
+  }
+}
 
 function search() { query.pageNo = 1; load() }
 function reset() { Object.assign(query, { pageNo: 1, keyword: '' }); load() }
@@ -136,7 +165,8 @@ function openCreate() {
   editing.value = false
   editId.value = null
   Object.assign(form, {
-    name: '', province: '', city: '', level: '普通', type: '', disciplineEval: '',
+    name: '', province: '', city: '', level: '普通', type: '',
+    evalSubject: '0812', evalGrade: '',
     officialSite: '', admissionSite: '', description: '', dataSource: '管理员录入'
   })
   dialogVisible.value = true
@@ -147,10 +177,11 @@ function openEdit(row) {
   editId.value = row.id
   Object.assign(form, {
     name: row.name, province: row.province, city: row.city, level: row.level,
-    type: row.type, disciplineEval: row.disciplineEval || '',
+    type: row.type,
     officialSite: row.officialSite || '', admissionSite: row.admissionSite || '',
     description: row.description, dataSource: row.dataSource
   })
+  fillEval(row.disciplineEval)
   dialogVisible.value = true
 }
 
@@ -161,11 +192,13 @@ async function save() {
   }
   saving.value = true
   try {
+    const { evalSubject, evalGrade, ...rest } = form
+    const payload = { ...rest, disciplineEval: composeEval() }
     if (editing.value) {
-      await request.put(`/admin/schools/${editId.value}`, form)
+      await request.put(`/admin/schools/${editId.value}`, payload)
       ElMessage.success('修改成功')
     } else {
-      await request.post('/admin/schools', form)
+      await request.post('/admin/schools', payload)
       ElMessage.success('新增成功')
     }
     dialogVisible.value = false
@@ -191,4 +224,5 @@ onMounted(async () => {
 
 <style scoped>
 .pager { display: flex; justify-content: flex-end; margin-top: 16px; }
+.eval-hint { width: 100%; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--c-text-secondary, #909399); }
 </style>

@@ -26,15 +26,19 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * 单校择校报告导出（Word .docx，POI XWPF，复用已有 poi-ooxml 依赖）。
  *
  * 报告结构：
  * 1. 院校概况（层次 / 类型 / 地区 / 学科评估 / 官网与简章入口）
- * 2. 招生专业目录（全部年度，按年度倒序）
+ * 2. 招生专业目录（按门类分节；传入意向专业代码时优先列示同专业类的相关专业，每门类最多列示 {@link #CATALOG_LIMIT} 条）
  * 3. 历年录取数据（复试线 / 单科线 / 报考与录取人数 / 报录比）
  * 4. 报考建议（传入预估分时输出加权复试线、录取概率与梯度；否则给通用建议）
  *
@@ -46,6 +50,8 @@ import java.util.List;
 public class SchoolReportService {
 
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    /** 专业目录按门类分节后，每个门类最多列示的专业条数 */
+    private static final int CATALOG_LIMIT = 10;
 
     private final SchoolInfoMapper schoolMapper;
     private final MajorEnrollmentMapper enrollmentMapper;
@@ -56,6 +62,10 @@ public class SchoolReportService {
     }
 
     public Report report(Long schoolId, Integer predictScore) {
+        return report(schoolId, predictScore, null);
+    }
+
+    public Report report(Long schoolId, Integer predictScore, String majorCode) {
         SchoolInfo school = schoolMapper.selectById(schoolId);
         if (school == null) {
             throw new BizException("院校不存在");
@@ -76,6 +86,7 @@ public class SchoolReportService {
             title(doc, school.getName() + " 择校报告");
             meta(doc, "生成时间：" + LocalDateTime.now().format(TS)
                     + "　|　数据来源：研招网专业目录、院校研究生院官方公开数据"
+                    + (majorCode != null && !majorCode.isBlank() ? "　|　参考意向专业：" + majorCode.trim() : "")
                     + (predictScore != null && predictScore > 0 ? "　|　参考预估分：" + predictScore + " 分" : ""));
 
             // 一、院校概况
@@ -85,7 +96,7 @@ public class SchoolReportService {
                     {"院校层次", orDash(school.getLevel())},
                     {"院校类型", orDash(school.getType())},
                     {"所在地区", joinProvinceCity(school)},
-                    {"学科评估（计算机科学与技术）", orDash(school.getDisciplineEval())},
+                    {"学科评估（第四轮）", formatDisciplineEval(school.getDisciplineEval())},
                     {"学校官网", orDash(school.getOfficialSite())},
                     {"招生简章入口", orDash(school.getAdmissionSite())},
             };
@@ -94,30 +105,72 @@ public class SchoolReportService {
             profileTable.setWidth("100%");
             fillTable(profileTable, profile, 2200);
 
-            // 二、招生专业目录
+            // 二、招生专业目录（按门类分节 + 意向专业相关优先，每门类最多 CATALOG_LIMIT 条）
             heading(doc, "二、招生专业目录");
             if (enrollments.isEmpty()) {
                 body(doc, "暂无招生专业数据。");
             } else {
-                String[] catalogHeader = {"年度", "专业代码", "专业名称", "初试科目", "复试科目", "拟招生人数", "学费(元/年)"};
-                String[][] catalog = new String[enrollments.size() + 1][];
-                catalog[0] = catalogHeader;
-                for (int i = 0; i < enrollments.size(); i++) {
-                    MajorEnrollment e = enrollments.get(i);
-                    catalog[i + 1] = new String[]{
-                            String.valueOf(e.getYear()),
-                            e.getMajorCode(),
-                            e.getMajorName(),
-                            e.getInitialExam(),
-                            orDash(e.getRetestExam()),
-                            e.getPlanNum() == null ? "—" : e.getPlanNum() + " 人",
-                            e.getTuition() == null ? "—" : String.valueOf(e.getTuition()),
-                    };
+                String relatePrefix = relatedPrefix(majorCode);
+                if (relatePrefix != null) {
+                    boolean anyRelated = enrollments.stream().anyMatch(e -> isRelatedMajor(e, relatePrefix));
+                    if (anyRelated) {
+                        body(doc, "已按意向专业 " + majorCode.trim() + " 优先列示同专业类（代码前缀 " + relatePrefix
+                                + "）的相关专业，每个门类最多列示 " + CATALOG_LIMIT + " 条。");
+                    } else {
+                        body(doc, "未在目录中找到与意向专业 " + majorCode.trim() + " 同专业类（前缀 " + relatePrefix
+                                + "）的专业，以下按门类列示各门类专业（每个门类最多列示 " + CATALOG_LIMIT + " 条）。");
+                    }
                 }
-                XWPFTable catalogTable = doc.createTable(catalog.length, catalogHeader.length);
-                setBorders(catalogTable);
-                catalogTable.setWidth("100%");
-                fillTable(catalogTable, catalog, 800);
+                final String relate = relatePrefix != null
+                        && enrollments.stream().anyMatch(e -> isRelatedMajor(e, relatePrefix)) ? relatePrefix : null;
+                // 按门类分组（门类升序；组内年度倒序、专业代码升序）
+                Map<String, List<MajorEnrollment>> groups = new TreeMap<>();
+                for (MajorEnrollment e : enrollments) {
+                    String gate = e.getMldm() == null || e.getMldm().isBlank() ? "ZZ" : e.getMldm();
+                    groups.computeIfAbsent(gate, k -> new ArrayList<>()).add(e);
+                }
+                int omitted = 0;
+                for (Map.Entry<String, List<MajorEnrollment>> entry : groups.entrySet()) {
+                    List<MajorEnrollment> all = new ArrayList<>(entry.getValue());
+                    all.sort(Comparator.comparing(MajorEnrollment::getYear, Comparator.reverseOrder())
+                            .thenComparing(MajorEnrollment::getMajorCode));
+                    String gateLabel = gateLabel(entry.getKey(), all.get(0).getMlmc());
+                    List<MajorEnrollment> rows;
+                    if (relate != null) {
+                        rows = all.stream().filter(e -> isRelatedMajor(e, relate)).limit(CATALOG_LIMIT).toList();
+                        if (rows.isEmpty()) {
+                            omitted += all.size();
+                            continue; // 该门类下无意向相关专业，不列示
+                        }
+                    } else {
+                        rows = all.stream().limit(CATALOG_LIMIT).toList();
+                    }
+                    subHeading(doc, gateLabel + "（共 " + all.size() + " 条"
+                            + (rows.size() < all.size() ? "，列示 " + rows.size() + " 条" : "") + "）");
+                    String[] catalogHeader = {"年度", "专业代码", "专业名称", "初试科目", "复试科目", "拟招生人数", "学费(元/年)"};
+                    String[][] catalog = new String[rows.size() + 1][];
+                    catalog[0] = catalogHeader;
+                    for (int i = 0; i < rows.size(); i++) {
+                        MajorEnrollment e = rows.get(i);
+                        catalog[i + 1] = new String[]{
+                                String.valueOf(e.getYear()),
+                                e.getMajorCode(),
+                                e.getMajorName(),
+                                e.getInitialExam(),
+                                orDash(e.getRetestExam()),
+                                e.getPlanNum() == null ? "—" : e.getPlanNum() + " 人",
+                                e.getTuition() == null ? "—" : String.valueOf(e.getTuition()),
+                        };
+                    }
+                    XWPFTable catalogTable = doc.createTable(catalog.length, catalogHeader.length);
+                    setBorders(catalogTable);
+                    catalogTable.setWidth("100%");
+                    fillTable(catalogTable, catalog, 800);
+                    omitted += all.size() - rows.size();
+                }
+                if (omitted > 0) {
+                    body(doc, "注：其余 " + omitted + " 条专业未在报告中列示，完整目录以院校研究生院与研招网公布为准。");
+                }
             }
 
             // 三、历年录取数据
@@ -288,6 +341,49 @@ public class SchoolReportService {
 
     private String orDash(Object v) {
         return v == null || String.valueOf(v).isBlank() ? "—" : String.valueOf(v);
+    }
+
+    /** 学科评估展示：0812 保持「计算机科学与技术（0812）：档位」口径，其余学科通用展示 */
+    private String formatDisciplineEval(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "—";
+        }
+        List<String> parts = new ArrayList<>();
+        for (String seg : raw.split(";")) {
+            String t = seg.trim();
+            if (t.isEmpty()) {
+                continue;
+            }
+            int idx = t.indexOf(':');
+            if (idx < 0) {
+                parts.add("计算机科学与技术（0812）：" + t);
+                continue;
+            }
+            String code = t.substring(0, idx).trim();
+            String grade = t.substring(idx + 1).trim();
+            parts.add("0812".equals(code) ? "计算机科学与技术（0812）：" + grade : "学科 " + code + "：" + grade);
+        }
+        return parts.isEmpty() ? "—" : String.join("；", parts);
+    }
+
+    /** 意向专业代码的专业类前缀（取前 4 位，如 081200→0812、085404→0854） */
+    private String relatedPrefix(String majorCode) {
+        if (majorCode == null || majorCode.isBlank()) {
+            return null;
+        }
+        String t = majorCode.trim();
+        return t.length() >= 4 ? t.substring(0, 4) : t;
+    }
+
+    private boolean isRelatedMajor(MajorEnrollment e, String relate) {
+        return e.getMajorCode() != null && e.getMajorCode().startsWith(relate);
+    }
+
+    private String gateLabel(String gate, String mlmc) {
+        if ("ZZ".equals(gate)) {
+            return "其他";
+        }
+        return mlmc == null || mlmc.isBlank() ? gate : gate + " " + mlmc.trim();
     }
 
     private String joinProvinceCity(SchoolInfo s) {

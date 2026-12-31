@@ -1,6 +1,7 @@
 package com.kaoyan.platform;
 
 import com.kaoyan.platform.common.BizException;
+import com.kaoyan.platform.dto.MajorOption;
 import com.kaoyan.platform.dto.RecommendItem;
 import com.kaoyan.platform.dto.SchoolListItem;
 import com.kaoyan.platform.dto.SchoolDetailVO;
@@ -75,10 +76,94 @@ class KaoyanPlatformIntegrationTest {
     @Autowired
     private com.kaoyan.platform.mapper.AdmissionDataMapper admissionDataMapper;
 
+    @Autowired
+    private com.kaoyan.platform.service.DictLogService dictLogService;
+
+    @Test
+    @DisplayName("列表筛选：按门类与专业名称过滤，命中专业须匹配条件，majorCount 为该校命中专业数")
+    void listFilterByGateAndMajorName() {
+        // 门类 08 工学 + 专业名称含「计算机」：命中行名称必须含关键词，且 majorCount 至少 1
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, null, null,
+                "08", null, "计算机", null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
+        assertThat(records).isNotEmpty();
+        for (SchoolListItem row : records) {
+            assertThat(row.majorName()).contains("计算机");
+            assertThat(row.majorCount()).isGreaterThanOrEqualTo(1);
+        }
+        // 北京科技大学 081200 计算机科学与技术 + 085404 计算机技术 → 相关专业数 2
+        SchoolListItem ustb = records.stream().filter(r -> "北京科技大学".equals(r.name())).findFirst().orElse(null);
+        assertThat(ustb).isNotNull();
+        assertThat(ustb.majorCount()).isEqualTo(2);
+
+        // 门类 02 经济学：种子库无该门类专业 → 空结果；门类 01 哲学：有跨门类行 → 非空
+        Map<String, Object> none = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                "02", null, null, null);
+        assertThat((List<?>) none.get("records")).isEmpty();
+        Map<String, Object> phil = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                "01", null, null, null);
+        assertThat(((Number) phil.get("total")).longValue()).isGreaterThanOrEqualTo(1);
+
+        // 学习方式：种子库 4 条非全日制（研招网目录标注），其余 134 所院校有全日制行
+        Map<String, Object> partTime = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                null, "非全日制", null, null);
+        assertThat(((Number) partTime.get("total")).longValue()).isEqualTo(4);
+        Map<String, Object> fullTime = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                null, "全日制", null, null);
+        assertThat(((Number) fullTime.get("total")).longValue()).isEqualTo(134);
+    }
+
+    @Test
+    @DisplayName("学科评估档位筛选兼容「0812:档位」新格式，可按档位命中与精确匹配口径一致")
+    void evalFilterSupportsSubjectGradeFormat() {
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, "A+", null, null, null,
+                null, null, null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
+        assertThat(records).isNotEmpty();
+        assertThat(records).allMatch(r -> r.disciplineEval() != null && r.disciplineEval().endsWith(":A+"));
+        // A 档不应被 A+ 误命中
+        Map<String, Object> pageA = schoolService.page(1, 50, null, null, null, "A", null, null, null,
+                null, null, null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> recordsA = (List<SchoolListItem>) pageA.get("records");
+        assertThat(recordsA).isNotEmpty();
+        assertThat(recordsA).allMatch(r -> r.disciplineEval() != null && r.disciplineEval().endsWith(":A"));
+    }
+
+    @Test
+    @DisplayName("详情 VO 携带门类/学习方式/培养单位字段，供前端按门类分组展示")
+    void detailCarriesGateFields() {
+        SchoolDetailVO detail = schoolService.detail(1L, null);
+        assertThat(detail.getEnrollments()).isNotEmpty();
+        assertThat(detail.getEnrollments()).allMatch(e -> "08".equals(e.getMldm())
+                && "工学".equals(e.getMlmc()) && "全日制".equals(e.getXxfs()));
+    }
+
+    @Test
+    @DisplayName("专业选项搜索：按关键词/门类过滤、按专业代码去重、按覆盖院校数降序")
+    void majorOptionsSearchWorks() {
+        List<MajorOption> opts = dictLogService.majorOptions("计算机", "08", 10);
+        assertThat(opts).isNotEmpty();
+        assertThat(opts).allMatch(o -> o.getMajorCode().startsWith("08"));
+        assertThat(opts).allMatch(o -> o.getMajorName().contains("计算机") || o.getMajorCode().contains("计算机"));
+        assertThat(opts.get(0).getSchoolCount()).isNotNull().isGreaterThan(0);
+        // 081200 与 085404 均在结果中，且每个专业代码仅出现一次
+        assertThat(opts.stream().map(MajorOption::getMajorCode).distinct().count()).isEqualTo(opts.size());
+        // 按代码精确搜索
+        List<MajorOption> byCode = dictLogService.majorOptions("085404", null, 10);
+        assertThat(byCode).anyMatch(o -> "085404".equals(o.getMajorCode()));
+        // 门类不匹配时为空
+        assertThat(dictLogService.majorOptions("计算机", "09", 10)).isEmpty();
+        // limit 生效
+        assertThat(dictLogService.majorOptions(null, null, 1)).hasSize(1);
+    }
+
     @Test
     @DisplayName("列表筛选：按初试科目 408 过滤时，展示的专业必须命中筛选条件，且分数线取最新年度")
     void listFilterShowsMatchedMajorAndLatestLine() {
-        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, "408", null, null);
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, "408", null, null, null, null, null);
         @SuppressWarnings("unchecked")
         List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
 
@@ -106,8 +191,8 @@ class KaoyanPlatformIntegrationTest {
     @Test
     @DisplayName("分页在 SQL 侧完成：total 与实际记录数一致，且每页不超 pageSize")
     void pagingIsConsistent() {
-        Map<String, Object> p1 = schoolService.page(1, 5, null, "北京", null, null, null, null, null, null);
-        Map<String, Object> p2 = schoolService.page(2, 5, null, "北京", null, null, null, null, null, null);
+        Map<String, Object> p1 = schoolService.page(1, 5, null, "北京", null, null, null, null, null, null, null, null, null);
+        Map<String, Object> p2 = schoolService.page(2, 5, null, "北京", null, null, null, null, null, null, null, null, null);
         long total = ((Number) p1.get("total")).longValue();
         @SuppressWarnings("unchecked")
         List<SchoolListItem> r1 = (List<SchoolListItem>) p1.get("records");
@@ -405,7 +490,7 @@ class KaoyanPlatformIntegrationTest {
         assertThat(failures).anyMatch(f -> f.contains("院校不存在"));
 
         // 合法行确实已入库
-        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, "081200", null, 2027, null);
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, "081200", null, 2027, null, null, null, null);
         @SuppressWarnings("unchecked")
         List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
         assertThat(records).anyMatch(r -> "北京科技大学".equals(r.name()) && r.enrollYear() == 2027);
@@ -426,6 +511,18 @@ class KaoyanPlatformIntegrationTest {
         assertThat(withScore.schoolName()).isNotBlank();
         String text = extractDocxText(withScore.content());
         assertThat(text).contains("择校报告").contains("院校概况").contains("录取概率").contains("口径说明");
+        // 学科评估通用化展示 + 第二节按门类分节
+        assertThat(text).contains("计算机科学与技术（0812）：B+").contains("二、招生专业目录").contains("08 工学");
+
+        // 携意向专业代码：优先列示同专业类（0854）相关专业，其余省略并注明
+        com.kaoyan.platform.service.SchoolReportService.Report withMajor =
+                reportService.report(1L, 350, "085404");
+        String majorText = extractDocxText(withMajor.content());
+        assertThat(majorText).contains("同专业类").contains("0854").contains("未在报告中列示");
+
+        // 意向专业在目录中不存在：回退为按门类列示各门类专业并如实说明
+        String missText = extractDocxText(reportService.report(1L, 350, "999999").content());
+        assertThat(missText).contains("未在目录中找到");
 
         // 不带预估分：仍能生成，且不含概率列
         com.kaoyan.platform.service.SchoolReportService.Report noScore = reportService.report(1L, null);

@@ -3,7 +3,7 @@
     <template #header>
       <div class="card-head">
         <span>院校信息 · 筛选与查询</span>
-        <span class="card-hint">共 {{ total }} 所院校，支持按地区、层次、专业与初试科目组合筛选</span>
+        <span class="card-hint">共 {{ total }} 所院校，支持按地区、层次、门类、专业与初试科目组合筛选</span>
       </div>
     </template>
 
@@ -26,15 +26,28 @@
           <el-option v-for="g in evalGrades" :key="g" :label="g" :value="g" />
         </el-select>
       </el-form-item>
-      <el-form-item label="专业">
+      <el-form-item label="门类">
+        <el-select v-model="query.mldm" placeholder="全部门类" clearable class="w-gate">
+          <el-option v-for="d in mldmOptions" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="专业名称">
+        <el-input v-model="query.majorName" placeholder="如 计算机 / 软件" clearable class="w-major-name" @keyup.enter="search" />
+      </el-form-item>
+      <el-form-item label="专业代码">
         <el-select v-model="query.majorCode" placeholder="全部" clearable>
           <el-option v-for="d in majors" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
         </el-select>
       </el-form-item>
+      <el-form-item label="学习方式">
+        <el-select v-model="query.xxfs" placeholder="全部" clearable class="w-xxfs">
+          <el-option label="全日制" value="全日制" />
+          <el-option label="非全日制" value="非全日制" />
+        </el-select>
+      </el-form-item>
       <el-form-item label="初试科目">
         <el-select v-model="query.initialExam" placeholder="全部" clearable>
-          <el-option label="408 统考" value="408" />
-          <el-option label="自命题" value="自命题" />
+          <el-option v-for="d in examTypes" :key="d.dictValue" :label="d.dictLabel" :value="d.dictValue" />
         </el-select>
       </el-form-item>
       <el-form-item class="filter-actions">
@@ -59,7 +72,8 @@
       </el-table-column>
       <el-table-column label="学科评估" width="68" align="center">
         <template #default="{ row }">
-          <el-tag v-if="row.disciplineEval" :type="evalTagType(row.disciplineEval)" size="small" class="eval-tag">{{ row.disciplineEval }}</el-tag>
+          <el-tag v-if="evalGrade(row.disciplineEval)" :type="evalTagType(evalGrade(row.disciplineEval))" size="small" class="eval-tag"
+            :title="evalTitle(row.disciplineEval)">{{ evalGrade(row.disciplineEval) }}</el-tag>
           <span v-else class="dash">—</span>
         </template>
       </el-table-column>
@@ -68,8 +82,15 @@
       <el-table-column prop="majorCode" label="专业代码" width="72" align="center">
         <template #default="{ row }"><span class="code-text">{{ row.majorCode }}</span></template>
       </el-table-column>
-      <el-table-column prop="majorName" label="招生专业" width="112">
+      <el-table-column prop="majorName" label="命中专业" width="112">
         <template #default="{ row }"><span :title="row.majorName" class="ellipsis">{{ row.majorName }}</span></template>
+      </el-table-column>
+      <el-table-column label="相关专业数" width="84" align="center">
+        <template #default="{ row }">
+          <el-tooltip content="当前筛选条件下该校命中的专业数（按专业代码去重）" placement="top" :show-after="400">
+            <span class="major-count">{{ row.majorCount != null ? row.majorCount : '—' }} 个</span>
+          </el-tooltip>
+        </template>
       </el-table-column>
       <el-table-column prop="initialExam" label="初试科目" min-width="136" show-overflow-tooltip />
       <el-table-column label="最新复试线" width="86" align="center">
@@ -107,6 +128,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import request from '../api'
 import { useIsNarrow } from '../composables/useIsNarrow'
+import { evalGradeOf, evalFullTitle } from '../utils/eval'
 
 const isNarrow = useIsNarrow()
 
@@ -116,7 +138,11 @@ const total = ref(0)
 const loading = ref(false)
 const provinces = ref([])
 const levels = ref([])
+const mldmOptions = ref([])
+const examTypes = ref([])
 const evalGrades = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']
+function evalGrade(v) { return evalGradeOf(v) }
+function evalTitle(v) { return evalFullTitle(v) }
 function evalTagType(g) {
   if (g === 'A+' || g === 'A') return 'danger'
   if (g === 'A-') return 'warning'
@@ -124,7 +150,10 @@ function evalTagType(g) {
   return 'info'
 }
 const majors = ref([])
-const query = reactive({ pageNo: 1, pageSize: 10, keyword: '', province: '', level: '', eval: '', majorCode: '', initialExam: '' })
+const query = reactive({
+  pageNo: 1, pageSize: 10, keyword: '', province: '', level: '', eval: '',
+  mldm: '', majorName: '', majorCode: '', xxfs: '', initialExam: ''
+})
 
 function displayRegion(row) {
   const p = row.province ? String(row.province).trim() : ''
@@ -134,7 +163,10 @@ function displayRegion(row) {
 
 function search() { query.pageNo = 1; load() }
 function reset() {
-  Object.assign(query, { pageNo: 1, keyword: '', province: '', level: '', eval: '', majorCode: '', initialExam: '' })
+  Object.assign(query, {
+    pageNo: 1, keyword: '', province: '', level: '', eval: '',
+    mldm: '', majorName: '', majorCode: '', xxfs: '', initialExam: ''
+  })
   load()
 }
 
@@ -170,16 +202,22 @@ onMounted(async () => {
   provinces.value = await request.get('/dicts/province')
   levels.value = await request.get('/dicts/level')
   majors.value = await request.get('/dicts/major')
+  mldmOptions.value = await request.get('/dicts/mldm')
+  examTypes.value = await request.get('/dicts/examType')
 })
 </script>
 
 <style scoped>
 .card-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .card-hint { font-size: 12.5px; color: var(--c-text-3); font-weight: 400; }
+.w-gate { width: 120px; }
+.w-major-name { width: 150px; }
+.w-xxfs { width: 108px; }
 .school-link { font-weight: 600; }
 .region-text { color: var(--c-text); }
 .code-text { font-variant-numeric: tabular-nums; color: var(--c-text); }
 .ellipsis { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.major-count { color: #1d4ed8; font-weight: 600; font-variant-numeric: tabular-nums; }
 .score-text { font-weight: 600; color: #1d4ed8; font-variant-numeric: tabular-nums; }
 .ratio-badge {
   display: inline-block;

@@ -41,23 +41,30 @@ public class SchoolService {
 
     /**
      * 院校分页筛选。
-     * keyword 匹配院校名称；province/level/eval（学科评估等级）精确匹配；majorCode 前缀匹配（如 0812）；
-     * initialExam 包含匹配（如 408）；year 为招生年度，未指定时取该专业最新年度。
+     * keyword 匹配院校名称；province/level 精确匹配；eval（学科评估等级，兼容 0812:A+ / 纯档位）按档位匹配；
+     * majorCode 前缀匹配（如 0812）；majorName 专业名称模糊匹配；mldm 门类代码（如 08）；
+     * xxfs 学习方式（全日制/非全日制）；initialExam 包含匹配（如 408）；year 为招生年度，未指定时取该专业最新年度。
      */
     public Map<String, Object> page(int pageNo, int pageSize, String keyword, String province,
                                     String level, String eval, String majorCode, String initialExam, Integer year,
-                                    Long userId) {
-        boolean hasEnrollmentFilter = notBlank(majorCode) || notBlank(initialExam) || year != null;
+                                    String mldm, String xxfs, String majorName, Long userId) {
+        boolean hasEnrollmentFilter = notBlank(majorCode) || notBlank(initialExam) || year != null
+                || notBlank(mldm) || notBlank(xxfs) || notBlank(majorName);
 
         LambdaQueryWrapper<SchoolInfo> sqw = new LambdaQueryWrapper<SchoolInfo>()
                 .like(notBlank(keyword), SchoolInfo::getName, keyword)
                 .eq(notBlank(province), SchoolInfo::getProvince, province)
                 .eq(notBlank(level), SchoolInfo::getLevel, level)
-                .eq(notBlank(eval), SchoolInfo::getDisciplineEval, eval)
                 .orderByAsc(SchoolInfo::getName);
+        if (notBlank(eval)) {
+            // 学科评估档位匹配：兼容「学科:档位」多学科格式（0812:A+ / 0812:A+;0835:B）与历史纯档位值
+            sqw.and(w -> w.eq(SchoolInfo::getDisciplineEval, eval)
+                    .or().apply("CONCAT(';', CONCAT(discipline_eval, ';')) LIKE CONCAT('%:', CONCAT({0}, ';%'))", eval));
+        }
 
         if (hasEnrollmentFilter) {
-            List<Long> schoolIds = enrollmentMapper.selectList(enrollmentFilter(majorCode, initialExam, year))
+            List<Long> schoolIds = enrollmentMapper.selectList(
+                            enrollmentFilter(majorCode, initialExam, year, mldm, xxfs, majorName))
                     .stream().map(MajorEnrollment::getSchoolId).distinct().toList();
             if (schoolIds.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
@@ -74,8 +81,12 @@ public class SchoolService {
         // 只加载当前页院校的招生记录（沿用同一套招生条件，保证展示的一定是命中的专业）
         List<Long> pageSchoolIds = schools.stream().map(SchoolInfo::getId).toList();
         List<MajorEnrollment> enrollments = enrollmentMapper.selectList(
-                enrollmentFilter(majorCode, initialExam, year).in(MajorEnrollment::getSchoolId, pageSchoolIds));
+                enrollmentFilter(majorCode, initialExam, year, mldm, xxfs, majorName)
+                        .in(MajorEnrollment::getSchoolId, pageSchoolIds));
         Map<Long, MajorEnrollment> picked = pickEnrollment(enrollments, majorCode);
+        Map<Long, Set<String>> majorCodesBySchool = enrollments.stream()
+                .collect(Collectors.groupingBy(MajorEnrollment::getSchoolId,
+                        Collectors.mapping(MajorEnrollment::getMajorCode, Collectors.toSet())));
 
         List<Long> enrollmentIds = picked.values().stream().map(MajorEnrollment::getId).toList();
         Map<Long, List<AdmissionData>> admissionMap = loadAdmissions(enrollmentIds);
@@ -84,12 +95,13 @@ public class SchoolService {
         List<SchoolListItem> items = new ArrayList<>();
         for (SchoolInfo s : schools) {
             MajorEnrollment e = picked.get(s.getId());
+            int majorCount = majorCodesBySchool.getOrDefault(s.getId(), Set.of()).size();
             if (e == null) {
                 // 仅有院校基础信息、尚无招生专业记录时仍展示院校本身，招生字段留空，
                 // 保证 total 与 records 条数一致（不产生分页空洞）。
                 items.add(new SchoolListItem(s.getId(), s.getName(), s.getProvince(), s.getCity(),
                         s.getLevel(), s.getType(), s.getDisciplineEval(), null, null, null, null, null, null, null, null,
-                        null, favIds.contains(s.getId())));
+                        null, favIds.contains(s.getId()), majorCount));
                 continue;
             }
             List<AdmissionData> recent = recentYears(admissionMap.getOrDefault(e.getId(), List.of()));
@@ -99,7 +111,7 @@ public class SchoolService {
                     e.getInitialExam(), e.getRetestExam(), e.getPlanNum(),
                     latest == null ? null : latest.getScoreLine(),
                     latest == null ? null : latest.getYear(),
-                    avgRatio(recent), favIds.contains(s.getId())));
+                    avgRatio(recent), favIds.contains(s.getId()), majorCount));
         }
         return pageResult(page, items);
     }
@@ -125,6 +137,12 @@ public class SchoolService {
             ev.setYear(e.getYear());
             ev.setMajorCode(e.getMajorCode());
             ev.setMajorName(e.getMajorName());
+            ev.setDwzymc(e.getDwzymc());
+            ev.setXxfs(e.getXxfs());
+            ev.setMldm(e.getMldm());
+            ev.setMlmc(e.getMlmc());
+            ev.setYjxkdm(e.getYjxkdm());
+            ev.setYjxkmc(e.getYjxkmc());
             ev.setInitialExam(e.getInitialExam());
             ev.setRetestExam(e.getRetestExam());
             ev.setRetestNote(e.getRetestNote());
@@ -145,12 +163,16 @@ public class SchoolService {
         return vo;
     }
 
-    /** 招生条件（SQL 侧过滤） */
-    private LambdaQueryWrapper<MajorEnrollment> enrollmentFilter(String majorCode, String initialExam, Integer year) {
+    /** 招生条件（SQL 侧过滤）：专业代码前缀 / 初试科目 / 年度 / 门类 / 学习方式 / 专业名称模糊 */
+    private LambdaQueryWrapper<MajorEnrollment> enrollmentFilter(String majorCode, String initialExam, Integer year,
+                                                                 String mldm, String xxfs, String majorName) {
         return new LambdaQueryWrapper<MajorEnrollment>()
                 .likeRight(notBlank(majorCode), MajorEnrollment::getMajorCode, majorCode)
                 .like(notBlank(initialExam), MajorEnrollment::getInitialExam, initialExam)
-                .eq(year != null, MajorEnrollment::getYear, year);
+                .eq(year != null, MajorEnrollment::getYear, year)
+                .eq(notBlank(mldm), MajorEnrollment::getMldm, mldm)
+                .eq(notBlank(xxfs), MajorEnrollment::getXxfs, xxfs)
+                .like(notBlank(majorName), MajorEnrollment::getMajorName, majorName);
     }
 
     /**
