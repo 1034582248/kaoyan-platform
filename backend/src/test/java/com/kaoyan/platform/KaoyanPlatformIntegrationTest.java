@@ -30,6 +30,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 /**
  * 集成测试：使用内存 H2 + 种子数据，覆盖列表筛选口径、唯一性校验、推荐依据、登录锁定与离线评测。
@@ -126,7 +127,7 @@ class KaoyanPlatformIntegrationTest {
     }
 
     @Test
-    @DisplayName("推荐：输出 Top-N 及七类可解释依据（含录取梯度），且未降级")
+    @DisplayName("推荐：输出 Top-N 及八类可解释依据（含录取梯度、招生规模），且未降级")
     void recommendProducesReasons() {
         Long userId = registerUser("rec_user", "rec12345");
         saveIntent(userId);
@@ -136,10 +137,11 @@ class KaoyanPlatformIntegrationTest {
         assertThat(items.size()).isLessThanOrEqualTo(10);
         for (RecommendItem item : items) {
             assertThat(item.degraded()).isFalse();
-            assertThat(item.reasons()).hasSize(7);
+            assertThat(item.reasons()).hasSize(8);
             assertThat(item.reasons().get(0)).contains("录取梯度");
             assertThat(item.reasons().get(1)).contains("分数匹配");
-            assertThat(item.reasons().get(6)).contains("TOPSIS");
+            assertThat(item.reasons().get(6)).contains("招生规模");
+            assertThat(item.reasons().get(7)).contains("TOPSIS");
             assertThat(item.score()).isBetween(0.0, 1.0);
             if (item.admitProb() != null) {
                 assertThat(item.admitProb()).isBetween(3, 97);
@@ -147,11 +149,52 @@ class KaoyanPlatformIntegrationTest {
             } else {
                 assertThat(item.tier()).isNull();
             }
+            // 扩缩招信号：有数据时与变化率符号一致，无数据时两者同为 null
+            if (item.enrollTrend() == null) {
+                assertThat(item.enrollGrowth()).isNull();
+            } else {
+                assertThat(item.enrollTrend()).isIn("扩招", "缩招", "持平");
+                assertThat(item.enrollGrowth()).isNotNull();
+                if (item.enrollTrend().equals("扩招")) {
+                    assertThat(item.enrollGrowth()).isGreaterThanOrEqualTo(5.0);
+                } else if (item.enrollTrend().equals("缩招")) {
+                    assertThat(item.enrollGrowth()).isLessThanOrEqualTo(-5.0);
+                }
+            }
         }
         // 排序应按综合评分倒序
         for (int i = 1; i < items.size(); i++) {
             assertThat(items.get(i - 1).score()).isGreaterThanOrEqualTo(items.get(i).score());
         }
+    }
+
+    @Test
+    @DisplayName("扩缩招信号：按实际录取人数多年变化判定扩招/缩招/持平，数据不足为 null")
+    void enrollTrendHeuristic() {
+        // 38 → 40 → 42：+10.5% ≥ +5% → 扩招
+        assertThat(RecommendService.enrollTrend(actualSeries(38, 40, 42))).isEqualTo("扩招");
+        assertThat(RecommendService.enrollGrowthPct(actualSeries(38, 40, 42))).isCloseTo(10.526, within(0.01));
+        // 60 → 55 → 50：-16.7% ≤ -5% → 缩招
+        assertThat(RecommendService.enrollTrend(actualSeries(60, 55, 50))).isEqualTo("缩招");
+        // 45 → 46：+2.2% 在 ±5% 内 → 持平
+        assertThat(RecommendService.enrollTrend(actualSeries(45, 46))).isEqualTo("持平");
+        // 仅 1 年或空数据：无法判断趋势
+        assertThat(RecommendService.enrollTrend(actualSeries(50))).isNull();
+        assertThat(RecommendService.enrollGrowthPct(actualSeries(50))).isNull();
+        assertThat(RecommendService.enrollTrend(List.of())).isNull();
+        assertThat(RecommendService.enrollTrend(null)).isNull();
+    }
+
+    /** 构造按年度升序的录取数据（只填 year + actualNum） */
+    private List<AdmissionData> actualSeries(int... actualNums) {
+        List<AdmissionData> list = new java.util.ArrayList<>();
+        for (int i = 0; i < actualNums.length; i++) {
+            AdmissionData a = new AdmissionData();
+            a.setYear(2023 + i);
+            a.setActualNum(actualNums[i]);
+            list.add(a);
+        }
+        return list;
     }
 
     @Test

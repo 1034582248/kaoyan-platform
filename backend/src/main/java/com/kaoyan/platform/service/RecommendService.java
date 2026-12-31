@@ -357,6 +357,54 @@ public class RecommendService {
         return prob >= 60 ? "稳" : "冲";
     }
 
+    /**
+     * 录取规模变化率（%，正数为扩招）：取近 N 年中实际录取人数有效的年份（按年度升序），
+     * 按「最新年 − 最早年」相对最早年的百分比变化计算；有效年份不足 2 年返回 null。
+     */
+    public static Double enrollGrowthPct(List<AdmissionData> recent) {
+        List<AdmissionData> withActual = actualSeries(recent);
+        if (withActual.size() < 2) {
+            return null;
+        }
+        double earliest = withActual.get(0).getActualNum();
+        double latest = withActual.get(withActual.size() - 1).getActualNum();
+        return (latest - earliest) / earliest * 100.0;
+    }
+
+    /** 扩缩招信号：变化率 ≥ +5% 为扩招、≤ −5% 为缩招、其余为持平；无法计算返回 null */
+    public static String enrollTrend(List<AdmissionData> recent) {
+        Double growth = enrollGrowthPct(recent);
+        if (growth == null) {
+            return null;
+        }
+        if (growth >= 5) {
+            return "扩招";
+        }
+        return growth <= -5 ? "缩招" : "持平";
+    }
+
+    /** 实际录取人数有效的年份（按年度升序） */
+    private static List<AdmissionData> actualSeries(List<AdmissionData> recent) {
+        if (recent == null) {
+            return List.of();
+        }
+        return recent.stream()
+                .filter(a -> a.getActualNum() != null && a.getActualNum() > 0)
+                .sorted(Comparator.comparing(AdmissionData::getYear))
+                .toList();
+    }
+
+    /** 报考人数有效的年份（按年度升序） */
+    private static List<AdmissionData> applySeries(List<AdmissionData> recent) {
+        if (recent == null) {
+            return List.of();
+        }
+        return recent.stream()
+                .filter(a -> a.getApplyNum() != null && a.getApplyNum() > 0)
+                .sorted(Comparator.comparing(AdmissionData::getYear))
+                .toList();
+    }
+
     private List<Candidate> dedup(List<MajorEnrollment> list) {
         Map<String, Candidate> map = new LinkedHashMap<>();
         for (MajorEnrollment e : list) {
@@ -425,6 +473,7 @@ public class RecommendService {
             Scored s = scored.get(i);
             Integer prob = admitProb(predict, s.wLine, s.avgRatio);
             String tier = tierOf(prob);
+            Double growth = enrollGrowthPct(s.recent);
             items.add(new RecommendItem(
                     s.school.getId(), s.school.getName(), s.school.getProvince(), s.school.getCity(),
                     s.school.getLevel(), s.school.getType(),
@@ -432,7 +481,8 @@ public class RecommendService {
                     s.enrollment.getInitialExam(), s.enrollment.getRetestExam(),
                     s.enrollment.getPlanNum(), (int) s.avgLine, round1(s.avgRatio),
                     round3(s.topsis), round3(s.cf), round3(s.finalScore),
-                    s.wLine > 0 ? (int) Math.round(s.wLine) : null, prob, tier, degraded,
+                    s.wLine > 0 ? (int) Math.round(s.wLine) : null, prob, tier,
+                    enrollTrend(s.recent), growth == null ? null : round1(growth), degraded,
                     buildReasons(intent, s)));
         }
         return items;
@@ -486,9 +536,49 @@ public class RecommendService {
                     s.enrollment.getInitialExam(), s.enrollment.getRetestExam(),
                     s.enrollment.getPlanNum(), (int) s.avgLine, round1(s.avgRatio),
                     0, 0, round3(s.finalScore),
-                    null, null, null, true, reasons));
+                    null, null, null, null, null, true, reasons));
         }
         return items;
+    }
+
+    /**
+     * 招生规模依据：拟招人数 + 历年实际录取人数趋势（扩招/缩招/持平）+ 报考人数趋势。
+     * 实际录取人数不足 2 年时如实说明「暂无法判断趋势」，不做推测。
+     */
+    private String enrollScaleReason(Scored s) {
+        Integer plan = s.enrollment.getPlanNum();
+        Integer year = s.enrollment.getYear();
+        String planPart = plan != null && plan > 0
+                ? year + " 拟招 " + plan + " 人"
+                : "招生计划未公布";
+        List<AdmissionData> actual = actualSeries(s.recent);
+        if (actual.isEmpty()) {
+            return "招生规模：" + planPart + "；暂无历年实际录取人数数据，无法判断扩招/缩招趋势";
+        }
+        String actualText = actual.stream()
+                .map(a -> a.getYear() + " 年 " + a.getActualNum() + " 人")
+                .collect(Collectors.joining(" → "));
+        Double growth = enrollGrowthPct(s.recent);
+        if (growth == null) {
+            return "招生规模：" + planPart + "；实际录取 " + actualText
+                    + "（仅 " + actual.size() + " 年数据，暂无法判断扩招/缩招趋势）";
+        }
+        String trend = enrollTrend(s.recent);
+        String verdict = switch (trend) {
+            case "扩招" -> String.format("扩招 %+.1f%%，招生规模扩大，录取机会相对增加", growth);
+            case "缩招" -> String.format("缩招 %+.1f%%，招生规模收缩，需关注竞争加剧", growth);
+            default -> String.format("基本持平（%+.1f%%）", growth);
+        };
+        List<AdmissionData> apply = applySeries(s.recent);
+        String applyPart = "";
+        if (apply.size() >= 2) {
+            double applyGrowth = (apply.get(apply.size() - 1).getApplyNum() - (double) apply.get(0).getApplyNum())
+                    / apply.get(0).getApplyNum() * 100.0;
+            applyPart = "；报考人数 " + apply.stream()
+                    .map(a -> a.getYear() + " 年 " + a.getApplyNum() + " 人")
+                    .collect(Collectors.joining(" → ")) + String.format("（%+.1f%%）", applyGrowth);
+        }
+        return "招生规模：" + planPart + "；实际录取 " + actualText + "，" + verdict + applyPart;
     }
 
     private List<String> buildReasons(UserIntent intent, Scored s) {
@@ -542,6 +632,8 @@ public class RecommendService {
                 : String.format("%s平均报录比约 %.1f:1（年均报考约 %d 人、录取约 %d 人），%s",
                 window, s.avgRatio, s.applyAvg, s.actualAvg,
                 s.avgRatio >= 20 ? "竞争激烈" : s.avgRatio >= 10 ? "竞争较激烈" : "竞争适中")));
+
+        reasons.add(enrollScaleReason(s));
 
         reasons.add(String.format("算法依据：AHP-熵权法组合赋权（α=%.1f）+ TOPSIS 贴近度 %.3f%s，排名越高综合越优",
                 props.getAhpAlpha(), s.topsis,

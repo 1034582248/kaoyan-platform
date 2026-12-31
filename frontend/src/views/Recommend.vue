@@ -32,6 +32,7 @@
         <el-button type="primary" :loading="loading" @click="applyScore">按此分数重新计算</el-button>
         <span class="sp-hint">
           概率口径：近三年复试线按 0.5/0.3/0.2 加权，再按报录比修正；<b>≥80% 保</b>、<b>60%~79% 稳</b>、<b>&lt;60% 冲</b>。
+          扩招/缩招徽标按近三年实际录取人数变化标注（≥+5% 扩招、≤-5% 缩招），详见每条推荐依据。
           此处分数仅用于即时试算，不会保存到报考意向。
         </span>
       </div>
@@ -55,6 +56,8 @@
                       {{ item.schoolName }}
                     </el-link>
                     <el-tag size="small" :type="item.level === '985' ? 'danger' : item.level === '211' ? 'warning' : 'info'">{{ item.level }}</el-tag>
+                    <el-tag v-if="item.enrollTrend" size="small" effect="plain" class="trend-tag"
+                      :type="trendTagType(item.enrollTrend)">{{ trendLabel(item) }}</el-tag>
                     <el-tag v-if="item.degraded" size="small" type="warning">降级结果</el-tag>
                     <span class="text-secondary region">{{ displayRegion(item) }}</span>
                   </div>
@@ -140,6 +143,17 @@ function displayRegion(item) {
   const p = item.province ? String(item.province).trim() : ''
   const c = item.city ? String(item.city).trim() : ''
   return [p, p && c && p === c ? '' : c].filter(Boolean).join(' ')
+}
+
+function trendTagType(trend) {
+  return trend === '扩招' ? 'success' : trend === '缩招' ? 'danger' : 'info'
+}
+
+function trendLabel(item) {
+  const g = item.enrollGrowth != null
+    ? (item.enrollGrowth > 0 ? '+' : '') + item.enrollGrowth.toFixed(1) + '%'
+    : ''
+  return item.enrollTrend + (g ? ' ' + g : '')
 }
 
 function metaOf(item) {
@@ -337,6 +351,7 @@ onMounted(async () => {
 .rec-title { flex: 1; min-width: 0; }
 .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .school-name { font-size: 16.5px; font-weight: 700; }
+.trend-tag { font-weight: 600; flex-shrink: 0; }
 .region { font-size: 12.5px; }
 .rec-meta {
   display: grid;
