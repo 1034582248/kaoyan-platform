@@ -66,6 +66,15 @@ class KaoyanPlatformIntegrationTest {
     @Autowired
     private EnrollmentExcelService enrollmentExcelService;
 
+    @Autowired
+    private com.kaoyan.platform.mapper.SchoolInfoMapper schoolInfoMapper;
+
+    @Autowired
+    private com.kaoyan.platform.mapper.MajorEnrollmentMapper majorEnrollmentMapper;
+
+    @Autowired
+    private com.kaoyan.platform.mapper.AdmissionDataMapper admissionDataMapper;
+
     @Test
     @DisplayName("列表筛选：按初试科目 408 过滤时，展示的专业必须命中筛选条件，且分数线取最新年度")
     void listFilterShowsMatchedMajorAndLatestLine() {
@@ -342,6 +351,54 @@ class KaoyanPlatformIntegrationTest {
         @SuppressWarnings("unchecked")
         List<SchoolListItem> records = (List<SchoolListItem>) page.get("records");
         assertThat(records).anyMatch(r -> "北京科技大学".equals(r.name()) && r.enrollYear() == 2027);
+    }
+
+    @Test
+    @DisplayName("单校择校报告：生成有效 docx，含预估分时输出录取概率段落，院校不存在时报错")
+    void schoolReportGeneratesDocx() throws Exception {
+        com.kaoyan.platform.service.SchoolReportService reportService =
+                new com.kaoyan.platform.service.SchoolReportService(
+                        schoolInfoMapper, majorEnrollmentMapper, admissionDataMapper);
+
+        // 带预估分：docx（zip 魔数 PK）且包含概率表与口径说明
+        com.kaoyan.platform.service.SchoolReportService.Report withScore = reportService.report(1L, 350);
+        assertThat(withScore.content()).isNotEmpty();
+        assertThat(withScore.content()[0]).isEqualTo((byte) 0x50); // 'P'
+        assertThat(withScore.content()[1]).isEqualTo((byte) 0x4B); // 'K'
+        assertThat(withScore.schoolName()).isNotBlank();
+        String text = extractDocxText(withScore.content());
+        assertThat(text).contains("择校报告").contains("院校概况").contains("录取概率").contains("口径说明");
+
+        // 不带预估分：仍能生成，且不含概率列
+        com.kaoyan.platform.service.SchoolReportService.Report noScore = reportService.report(1L, null);
+        assertThat(noScore.content()).isNotEmpty();
+        assertThat(extractDocxText(noScore.content())).contains("未提供预估分");
+
+        // 院校不存在
+        assertThatThrownBy(() -> reportService.report(999999L, 350))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("院校不存在");
+    }
+
+    /** 解压 docx 提取 document.xml 全文（粗校验用，不校验 XML 结构） */
+    private String extractDocxText(byte[] docx) throws Exception {
+        try (java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(
+                new java.io.ByteArrayInputStream(docx))) {
+            java.util.zip.ZipEntry entry;
+            StringBuilder sb = new StringBuilder();
+            while ((entry = zin.getNextEntry()) != null) {
+                if (!entry.getName().equals("word/document.xml")) {
+                    continue;
+                }
+                String xml = new String(zin.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                // 去掉标签之间换行，仅保留文本节点
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile(">([^<>]+)<").matcher(xml);
+                while (m.find()) {
+                    sb.append(m.group(1));
+                }
+            }
+            return sb.toString();
+        }
     }
 
     private Long registerUser(String username, String password) {

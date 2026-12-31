@@ -701,7 +701,7 @@ public class RecommendService {
     }
 
     /** 近 N 年复试线加权均值（最新年 0.5、次新 0.3、再次 0.2；年份不足时按可得年份权重归一） */
-    private double weightedLine(List<AdmissionData> recent) {
+    public static double weightedLine(List<AdmissionData> recent) {
         List<AdmissionData> withLine = recent.stream().filter(a -> a.getScoreLine() != null).toList();
         if (withLine.isEmpty()) {
             return 0;

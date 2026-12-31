@@ -5,11 +5,17 @@ import com.kaoyan.platform.dto.SchoolDetailVO;
 import com.kaoyan.platform.entity.UserBehavior;
 import com.kaoyan.platform.security.LoginUser;
 import com.kaoyan.platform.service.BehaviorService;
+import com.kaoyan.platform.service.SchoolReportService;
 import com.kaoyan.platform.service.SchoolService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /**
@@ -21,6 +27,7 @@ import java.util.Map;
 public class SchoolController {
 
     private final SchoolService schoolService;
+    private final SchoolReportService reportService;
     private final BehaviorService behaviorService;
 
     @GetMapping
@@ -48,5 +55,23 @@ public class SchoolController {
             behaviorService.record(userId, id, UserBehavior.TYPE_VIEW);
         }
         return Result.ok(schoolService.detail(id, userId));
+    }
+
+    /**
+     * 单校择校报告导出（Word .docx）。
+     * 可选 score（预估分）：提供时输出各专业加权复试线、录取概率与冲/稳/保梯度；不落库。
+     */
+    @GetMapping("/{id}/report")
+    public ResponseEntity<byte[]> report(@PathVariable Long id,
+                                         @RequestParam(name = "score", required = false) Integer score) {
+        SchoolReportService.Report report = reportService.report(id, score);
+        String encoded = URLEncoder.encode(report.schoolName() + "择校报告.docx", StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename*=UTF-8''" + encoded)
+                .contentType(MediaType.parseMediaType(
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                .body(report.content());
     }
 }

@@ -21,6 +21,7 @@
           </div>
         </div>
         <div class="school-actions">
+          <el-button type="primary" plain :loading="reportLoading" @click="exportReport">导出择校报告</el-button>
           <el-button :type="detail.favorited ? 'warning' : 'default'" @click="toggleFav">
             {{ detail.favorited ? '★ 已收藏' : '☆ 收藏' }}
           </el-button>
@@ -214,6 +215,26 @@ async function toggleFav() {
   const data = await request.post(`/behavior/favorite/${route.params.id}`)
   detail.value.favorited = data.favorited
   ElMessage.success(data.favorited ? '已收藏' : '已取消收藏')
+}
+
+const reportLoading = ref(false)
+async function exportReport() {
+  reportLoading.value = true
+  try {
+    // 推荐页填写过预估分则带上，报告内自动输出加权复试线 / 录取概率 / 冲稳保梯度
+    const saved = Number(localStorage.getItem('recommendScore'))
+    const params = saved > 0 ? { score: saved } : {}
+    const blob = await request.get(`/schools/${route.params.id}/report`, { params, responseType: 'blob' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${detail.value.school.name}择校报告.docx`
+    a.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success(saved > 0 ? '报告已导出（含预估分录取概率）' : '报告已导出（如需录取概率，请先在推荐页填写预估分）')
+  } finally {
+    reportLoading.value = false
+  }
 }
 
 function addCompare() {
