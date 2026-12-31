@@ -71,6 +71,9 @@ kaoyan:
     record-keep: 200
     calc-threads: 0        # 推荐计算线程数，0 = 自动（max(2, 核数/2)）
     calc-queue-size: 32    # 推荐计算排队上限；队列满时直接降级为热门榜单，不在无界队列里堆积
+    recall-limit: 500      # 召回候选专业行上限（SQL 侧 LIMIT，全量目录下避免全表加载）
+    cf-window-days: 180    # ItemCF 行为扫描时间窗口（天），<=0 不限
+    cf-scan-limit: 20000   # ItemCF 行为扫描条数上限（按时间倒序截取）
 
 springdoc:
   api-docs:

@@ -148,5 +148,6 @@ CREATE INDEX IF NOT EXISTS idx_enrollment_mldm ON major_enrollment (mldm);
 CREATE INDEX IF NOT EXISTS idx_admission_enrollment ON admission_data (enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_behavior_user_type ON user_behavior (user_id, behavior_type);
 CREATE INDEX IF NOT EXISTS idx_behavior_school ON user_behavior (school_id);
+CREATE INDEX IF NOT EXISTS idx_behavior_type_time ON user_behavior (behavior_type, create_time);
 CREATE INDEX IF NOT EXISTS idx_record_user_time ON recommend_record (user_id, create_time);
 CREATE INDEX IF NOT EXISTS idx_log_time ON sys_operation_log (create_time);

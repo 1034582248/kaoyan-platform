@@ -47,4 +47,16 @@ public class RecommendProperties {
      * 避免慢查询把请求堆在无界队列里，导致全站推荐长期降级。
      */
     private int calcQueueSize = 32;
+
+    /**
+     * 召回阶段候选专业行上限（SQL 侧 LIMIT）：全量目录（约 14 万专业行）下避免全表加载，
+     * 召回按「最新年度优先 + 同校同专业去重」在 SQL 层完成后再截断。
+     */
+    private int recallLimit = 500;
+
+    /** ItemCF 行为扫描时间窗口（天）：只统计近期收藏行为；<=0 表示不限时间 */
+    private int cfWindowDays = 180;
+
+    /** ItemCF 行为扫描条数上限（按时间倒序截取，避免全表加载用户行为） */
+    private int cfScanLimit = 20000;
 }

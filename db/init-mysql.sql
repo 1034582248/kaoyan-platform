@@ -171,6 +171,11 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_behavior_school ON user_b
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'user_behavior' AND index_name = 'idx_behavior_school');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 索引 idx_behavior_type_time（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_behavior_type_time ON user_behavior (behavior_type, create_time)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'user_behavior' AND index_name = 'idx_behavior_type_time');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_record_user_time（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_record_user_time ON recommend_record (user_id, create_time)', 'SELECT 1')
   FROM information_schema.statistics

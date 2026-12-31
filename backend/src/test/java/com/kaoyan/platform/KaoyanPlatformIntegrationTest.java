@@ -178,6 +178,64 @@ class KaoyanPlatformIntegrationTest {
     }
 
     @Test
+    @DisplayName("召回 SQL 化：同校同专业只取最新年度一行，前缀过滤与 LIMIT 在 SQL 层生效")
+    void recallLatestDedupesAndLimitsInSql() {
+        List<MajorEnrollment> rows = majorEnrollmentMapper.recallLatest("0812", 500);
+        assertThat(rows).isNotEmpty();
+        // 全部命中专业代码前缀
+        assertThat(rows).allMatch(r -> r.getMajorCode().startsWith("0812"));
+        // 同校同专业唯一（SQL 窗口函数已去重，Java 侧无需再全表 dedup）
+        java.util.Set<String> keys = rows.stream()
+                .map(r -> r.getSchoolId() + "@" + r.getMajorCode())
+                .collect(java.util.stream.Collectors.toSet());
+        assertThat(keys).hasSize(rows.size());
+        // 每行都是该校该专业的最新年度
+        for (MajorEnrollment r : rows) {
+            MajorEnrollment newest = majorEnrollmentMapper.selectOne(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<MajorEnrollment>()
+                            .eq(MajorEnrollment::getSchoolId, r.getSchoolId())
+                            .eq(MajorEnrollment::getMajorCode, r.getMajorCode())
+                            .orderByDesc(MajorEnrollment::getYear)
+                            .last("LIMIT 1"));
+            assertThat(newest).isNotNull();
+            assertThat(r.getYear()).isEqualTo(newest.getYear());
+        }
+        // LIMIT 生效（按最新年度 + 院校 id 稳定排序截断）
+        List<MajorEnrollment> limited = majorEnrollmentMapper.recallLatest("0812", 3);
+        assertThat(limited).hasSize(3);
+        // 空串前缀 = 不限定专业代码，同样去重
+        List<MajorEnrollment> all = majorEnrollmentMapper.recallLatest("", 1000);
+        assertThat(all.size()).isGreaterThanOrEqualTo(rows.size());
+        java.util.Set<String> allKeys = all.stream()
+                .map(r -> r.getSchoolId() + "@" + r.getMajorCode())
+                .collect(java.util.stream.Collectors.toSet());
+        assertThat(allKeys).hasSize(all.size());
+    }
+
+    @Test
+    @DisplayName("降级热门榜单召回：SQL 侧同校同专业去重、按平均报考人数降序、LIMIT 生效")
+    void hotEnrollmentsOrderedByHeat() {
+        List<MajorEnrollment> hot = majorEnrollmentMapper.hotEnrollments(20);
+        assertThat(hot).isNotEmpty();
+        assertThat(hot.size()).isLessThanOrEqualTo(20);
+        java.util.Set<String> keys = hot.stream()
+                .map(r -> r.getSchoolId() + "@" + r.getMajorCode())
+                .collect(java.util.stream.Collectors.toSet());
+        assertThat(keys).hasSize(hot.size());
+        // 首条平均报考人数不低于末条（无报考数据的记 0）
+        assertThat(avgApply(hot.get(0))).isGreaterThanOrEqualTo(avgApply(hot.get(hot.size() - 1)));
+    }
+
+    /** 该专业行历年有效报考人数的均值（无数据记 0，与热门榜单排序口径一致） */
+    private double avgApply(MajorEnrollment e) {
+        List<AdmissionData> ads = admissionDataMapper.selectList(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AdmissionData>()
+                        .eq(AdmissionData::getEnrollmentId, e.getId()));
+        return ads.stream().filter(a -> a.getApplyNum() != null && a.getApplyNum() > 0)
+                .mapToInt(AdmissionData::getApplyNum).average().orElse(0);
+    }
+
+    @Test
     @DisplayName("扩缩招信号：按实际录取人数多年变化判定扩招/缩招/持平，数据不足为 null")
     void enrollTrendHeuristic() {
         // 38 → 40 → 42：+10.5% ≥ +5% → 扩招

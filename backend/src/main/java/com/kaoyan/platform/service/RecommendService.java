@@ -202,19 +202,15 @@ public class RecommendService {
      * @param useEntropy  是否使用熵权法客观权重（false 时退化为纯 AHP 主观权重）
      */
     public List<Scored> rank(UserIntent intent, Set<Long> myFavs, boolean useCf, boolean useEntropy) {
-        // ---------- 1. 召回：内容过滤（SQL 侧按专业代码前缀过滤） ----------
+        // ---------- 1. 召回：内容过滤（SQL 侧按专业代码前缀过滤 + 同校同专业取最新年度 + LIMIT） ----------
         String majorPrefix = intent != null && intent.getMajorCode() != null && intent.getMajorCode().length() >= 4
                 ? intent.getMajorCode().substring(0, 4) : null;
-        List<MajorEnrollment> all = majorPrefix == null
-                ? enrollmentMapper.selectList(null)
-                : enrollmentMapper.selectList(new LambdaQueryWrapper<MajorEnrollment>()
-                        .likeRight(MajorEnrollment::getMajorCode, majorPrefix));
-        List<Candidate> candidates = dedup(all);
+        List<Candidate> candidates = dedup(enrollmentMapper.recallLatest(
+                majorPrefix == null ? "" : majorPrefix, props.getRecallLimit()));
         if (candidates.isEmpty() && majorPrefix != null) {
             // 放宽：按学科门类（前 2 位）召回
             String gate = majorPrefix.substring(0, 2);
-            candidates = dedup(enrollmentMapper.selectList(new LambdaQueryWrapper<MajorEnrollment>()
-                    .likeRight(MajorEnrollment::getMajorCode, gate)));
+            candidates = dedup(enrollmentMapper.recallLatest(gate, props.getRecallLimit()));
         }
         if (candidates.isEmpty()) {
             return List.of();
@@ -424,7 +420,11 @@ public class RecommendService {
             return scores; // 冷启动：无行为数据，退化为纯内容过滤
         }
         List<UserBehavior> favs = behaviorMapper.selectList(new LambdaQueryWrapper<UserBehavior>()
-                .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_FAVORITE));
+                .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_FAVORITE)
+                .ge(props.getCfWindowDays() > 0, UserBehavior::getCreateTime,
+                        LocalDateTime.now().minusDays(Math.max(1, props.getCfWindowDays())))
+                .orderByDesc(UserBehavior::getCreateTime)
+                .last("LIMIT " + Math.max(1, props.getCfScanLimit())));
         if (favs.isEmpty()) {
             return scores;
         }
@@ -488,10 +488,9 @@ public class RecommendService {
         return items;
     }
 
-    /** 超时/异常降级：按近 N 年报考热度返回热门院校榜单 */
+    /** 超时/异常降级：按近 N 年报考热度返回热门院校榜单（SQL 侧去重 + 按热度排序 + LIMIT） */
     private List<RecommendItem> hotFallback() {
-        List<MajorEnrollment> all = enrollmentMapper.selectList(null);
-        List<Candidate> candidates = dedup(all);
+        List<Candidate> candidates = dedup(enrollmentMapper.hotEnrollments(props.getRecallLimit()));
         Map<Long, SchoolInfo> schoolMap = schoolMapper.selectBatchIds(
                         candidates.stream().map(c -> c.enrollment.getSchoolId()).distinct().toList())
                 .stream().collect(Collectors.toMap(SchoolInfo::getId, s -> s));
