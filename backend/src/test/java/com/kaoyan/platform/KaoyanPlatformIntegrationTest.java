@@ -8,7 +8,9 @@ import com.kaoyan.platform.dto.SchoolListItem;
 import com.kaoyan.platform.dto.SchoolDetailVO;
 import com.kaoyan.platform.entity.AdmissionData;
 import com.kaoyan.platform.entity.MajorEnrollment;
+import com.kaoyan.platform.entity.UserBehavior;
 import com.kaoyan.platform.service.AuthService;
+import com.kaoyan.platform.service.BehaviorService;
 import com.kaoyan.platform.service.EnrollmentAdminService;
 import com.kaoyan.platform.service.EnrollmentExcelService;
 import com.kaoyan.platform.service.RecommendEvaluator;
@@ -18,8 +20,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -28,10 +34,17 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Field;
+import java.time.LocalDateTime;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -89,6 +102,9 @@ class KaoyanPlatformIntegrationTest {
 
     @Autowired
     private com.kaoyan.platform.mapper.UserBehaviorMapper userBehaviorMapper;
+
+    @Autowired
+    private com.kaoyan.platform.mapper.SysUserMapper sysUserMapper;
 
     @Test
     @DisplayName("列表筛选：按门类与专业名称过滤，命中专业须匹配条件，majorCount 为该校命中专业数")
@@ -1252,6 +1268,104 @@ class KaoyanPlatformIntegrationTest {
         assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW)).isEqualTo(1L);
         assertThat(behaviorService.favorites(userId)).hasSize(1);
         assertThat(behaviorService.history(userId, 20)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("行为写入事务路径（2027-01-02）：写事务模板 READ COMMITTED、用户行锁可执行、唯一约束与 upsert 刷新")
+    void behaviorWriteTransactionPath() throws Exception {
+        // 写事务模板必须显式 READ COMMITTED：跨实例消除唯一索引 gap 死锁的关键配置（退回 REPEATABLE READ 会复现死锁）
+        Field txField = BehaviorService.class.getDeclaredField("writeTxTemplate");
+        txField.setAccessible(true);
+        TransactionTemplate tx = (TransactionTemplate) txField.get(behaviorService);
+        assertThat(tx.getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_READ_COMMITTED);
+
+        Long userId = registerUser("beh_tx_user", "beh12345");
+
+        // 跨实例锁入口：事务内 SELECT id FROM sys_user WHERE id=? FOR UPDATE，存在返回主键、不存在返回 null
+        assertThat(sysUserMapper.lockById(userId)).isEqualTo(userId);
+        assertThat(sysUserMapper.lockById(-999L)).isNull();
+
+        // 原子 toggle 连续多轮：返回值严格交替，任意时刻最多一行
+        for (int i = 0; i < 5; i++) {
+            boolean expected = (i % 2 == 0);
+            assertThat(behaviorService.toggleFavorite(userId, 1L)).isEqualTo(expected);
+            assertThat(behaviorService.isFavorite(userId, 1L)).isEqualTo(expected);
+            assertThat(countBehavior(userId, 1L, UserBehavior.TYPE_FAVORITE)).isEqualTo(expected ? 1L : 0L);
+        }
+        // 第 6 次取消，恢复未收藏
+        assertThat(behaviorService.toggleFavorite(userId, 1L)).isFalse();
+
+        // record 单行 upsert：首次插入，再次写入命中 touch 分支刷新时间且不新增行
+        behaviorService.record(userId, 2L, UserBehavior.TYPE_VIEW);
+        LocalDateTime firstTime = behaviorTime(userId, 2L, UserBehavior.TYPE_VIEW);
+        Thread.sleep(30L);
+        behaviorService.record(userId, 2L, UserBehavior.TYPE_VIEW);
+        LocalDateTime secondTime = behaviorTime(userId, 2L, UserBehavior.TYPE_VIEW);
+        assertThat(countBehavior(userId, 2L, UserBehavior.TYPE_VIEW)).isEqualTo(1L);
+        assertThat(secondTime).isAfter(firstTime);
+
+        // 数据库层唯一约束真实存在：直接插入相同 (user, school, type) 第二行必须被拒绝
+        userBehaviorMapper.insert(behaviorRow(userId, 3L, UserBehavior.TYPE_FAVORITE));
+        assertThatThrownBy(() -> userBehaviorMapper.insert(behaviorRow(userId, 3L, UserBehavior.TYPE_FAVORITE)))
+                .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("行为写入并发回归（2027-01-02）：8 线程同键 toggle 经写事务串行化，无异常、无重复行、严格交替")
+    void behaviorConcurrentToggleRunsThroughWriteTransaction() throws Exception {
+        Long userId = registerUser("beh_conc_user", "beh12345");
+        int threads = 8;
+        int rounds = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    int trues = 0;
+                    for (int r = 0; r < rounds; r++) {
+                        if (behaviorService.toggleFavorite(userId, 4L)) {
+                            trues++;
+                        }
+                    }
+                    return trues;
+                }));
+            }
+            start.countDown();
+            int totalTrue = 0;
+            for (Future<Integer> f : futures) {
+                totalTrue += f.get(30, TimeUnit.SECONDS);
+            }
+            // 64 次偶数往返严格交替（一半返回 true），最终未收藏且不留重复行
+            assertThat(totalTrue).isEqualTo(threads * rounds / 2);
+            assertThat(behaviorService.isFavorite(userId, 4L)).isFalse();
+            assertThat(countBehavior(userId, 4L, UserBehavior.TYPE_FAVORITE)).isEqualTo(0L);
+        } finally {
+            pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
+            userBehaviorMapper.delete(new LambdaQueryWrapper<UserBehavior>()
+                    .eq(UserBehavior::getUserId, userId));
+            sysUserMapper.deleteById(userId);
+        }
+    }
+
+    private UserBehavior behaviorRow(Long userId, Long schoolId, int type) {
+        UserBehavior row = new UserBehavior();
+        row.setUserId(userId);
+        row.setSchoolId(schoolId);
+        row.setBehaviorType(type);
+        row.setCreateTime(LocalDateTime.now());
+        return row;
+    }
+
+    private LocalDateTime behaviorTime(Long userId, Long schoolId, int type) {
+        UserBehavior row = userBehaviorMapper.selectOne(new LambdaQueryWrapper<UserBehavior>()
+                .eq(UserBehavior::getUserId, userId)
+                .eq(UserBehavior::getSchoolId, schoolId)
+                .eq(UserBehavior::getBehaviorType, type));
+        return row == null ? null : row.getCreateTime();
     }
 
     private Long countBehavior(Long userId, Long schoolId, int type) {

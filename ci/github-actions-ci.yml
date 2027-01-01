@@ -1,0 +1,75 @@
+# GitHub Actions 工作流模板（启用后路径：.github/workflows/ci.yml）
+#
+# 说明：仓库当前推送凭证为 OAuth App token（scopes: gist, read:org, repo），不含 workflow scope，
+# GitHub 会拒绝推送 .github/workflows/** 路径的改动，因此本模板暂存于 ci/ 目录。
+# 启用方式（任选其一）：
+#   1) 网页端：在仓库新建 .github/workflows/ci.yml，粘贴本文件内容并提交；
+#   2) 命令行：使用具备 workflow scope 的凭证（gh auth refresh -s workflow）后执行：
+#        mkdir -p .github/workflows && cp ci/github-actions-ci.yml .github/workflows/ci.yml
+#        git add .github/workflows/ci.yml && git commit -m "ci: 启用 GitHub Actions" && git push
+#
+# 工作流与 scripts/ci.sh 等价：后端 mvn -B -ntp test（内存 H2）+ 前端 npm ci && npm run build。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-test:
+    name: Backend tests (H2)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # 全部测试使用内存 H2（MODE=MySQL），不依赖外部 MySQL/Redis；行为写入事务路径（READ COMMITTED、
+      # 用户行锁、唯一约束、并发 toggle 串行化）在 KaoyanPlatformIntegrationTest 中随本次回归执行。
+      - name: Run backend tests
+        run: mvn -B -ntp test
+
+      - name: Upload surefire reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-surefire-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: ignore
+
+  frontend-build:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build

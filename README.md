@@ -139,7 +139,16 @@ docker compose up -d --build
 cd backend && mvn test
 ```
 
-包含算法引擎单元测试（AHP 一致性、熵权、TOPSIS 单调性、组合赋权）与集成测试（筛选口径、分页一致性、唯一性校验、推荐依据、推荐历史、离线评测、登录锁定）。
+包含算法引擎单元测试（AHP 一致性、熵权、TOPSIS 单调性、组合赋权）与集成测试（筛选口径、分页一致性、唯一性校验、推荐依据、推荐历史、离线评测、登录锁定、行为写入事务路径）。其中行为写入回归用例（`behaviorWriteTransactionPath` / `behaviorConcurrentToggleRunsThroughWriteTransaction`）覆盖：写事务模板显式 `READ COMMITTED`、`sys_user` 行锁 SQL 可执行、同一键 toggle 严格交替且最多一行、`record` 单行 upsert 刷新时间、数据库唯一约束拒绝重复行，以及 8 线程同键并发 toggle 经写事务串行化无异常无重复行。
+
+CI 入口为仓库根 `scripts/ci.sh`：后端 `mvn -B -ntp test`（内存 H2，不依赖外部 MySQL，含上述行为写入回归）+ 前端 `npm ci && npm run build`，可接入任意 CI 平台。GitHub Actions 工作流模板见 `ci/github-actions-ci.yml`（与 `scripts/ci.sh` 等价；当前推送凭证为 OAuth App token，不含 `workflow` scope，GitHub 会拒绝 `.github/workflows/**` 推送，因此暂存模板，启用方式见模板头部注释）。
+
+```bash
+# 本地等价执行
+bash scripts/ci.sh
+# 已有 node_modules 时可跳过 npm ci
+SKIP_NPM_CI=1 bash scripts/ci.sh
+```
 
 ## 安全与配置
 
