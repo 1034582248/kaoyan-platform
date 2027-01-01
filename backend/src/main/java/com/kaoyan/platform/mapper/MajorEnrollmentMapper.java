@@ -101,6 +101,11 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
      * 其次年度倒序、专业代码升序、id 升序），并附带该校命中专业数（按专业代码去重）。
      * 每页最多返回 pageSize 行，不再把每校全部专业行取回 Java 做挑选与分组统计。
      *
+     * <p>命中专业数（按专业代码去重）：MySQL 8 不支持 {@code COUNT(DISTINCT ...) OVER (...)}（会报
+     * "This version of MySQL doesn't yet support '&lt;window function&gt;(DISTINCT ..)'"），改用双向
+     * {@code DENSE_RANK()}：某专业代码在升序中的名次 + 在降序中的名次 - 1 恒等于该分区内去重后的代码总数，
+     * H2 与 MySQL 8 写法一致。</p>
+     *
      * <p>入参已限定为当前页最多 50 所院校，最优执行方式是按 school_id IN 逐校取行（约 3ms）。
      * 门类条件使用标准写法 {@code e.mldm = #{mldm}}（审查 P2-5：去掉 H2 专用的 COALESCE 包裹），
      * 由执行计划选用 school_id 索引驱动；MySQL 侧可正常使用 (mldm, school_id) 复合索引。</p>
@@ -112,7 +117,8 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
             FROM (
                 SELECT e.id, e.year, e.school_id, e.major_code, e.major_name, e.initial_exam, e.retest_exam,
                        e.plan_num,
-                       COUNT(DISTINCT e.major_code) OVER (PARTITION BY e.school_id) AS major_count,
+                       DENSE_RANK() OVER (PARTITION BY e.school_id ORDER BY e.major_code ASC)
+                       + DENSE_RANK() OVER (PARTITION BY e.school_id ORDER BY e.major_code DESC) - 1 AS major_count,
                        ROW_NUMBER() OVER (
                            PARTITION BY e.school_id
                            ORDER BY <if test="majorCode != null and majorCode != ''">

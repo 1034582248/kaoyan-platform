@@ -69,22 +69,50 @@ npm run dev
 
 浏览器访问 http://localhost:5173 （开发代理已指向 8080 后端）。
 
-### 3. 使用 MySQL（可选）
+### 3. 使用 MySQL（可选，已在 MySQL 8.0.37 实机验证）
+
+#### 3.1 准备数据库与账号（root 仅做建库/导入/迁移，应用使用最小权限账号）
 
 ```bash
-# 1) 建库并导入种子数据（脚本可重复执行；由 schema.sql + seed-base.sql + seed-biz.sql + migrations/V*.sql 生成）
+# 1) 建库、建表、导入种子与迁移（可重复执行；由 schema.sql + seed-base.sql + seed-biz.sql + migrations/V*.sql 生成）
 mysql -uroot -p < db/init-mysql.sql
-# 2) 修改 application-mysql.yml 连接信息后，以 profile 启动
-mvn spring-boot:run -Dspring-boot.run.profiles=mysql
-# 3) 表结构或种子数据变更后重新生成脚本
-python db/gen-mysql.py
+# 2) 应用账号：仅 kaoyan.* 的 DML（无 DDL、无 mysql 库访问）；口令请按环境替换
+mysql -uroot -p -e "CREATE USER IF NOT EXISTS 'kaoyan'@'localhost' IDENTIFIED BY 'Kaoyan@2027'; \
+  GRANT SELECT, INSERT, UPDATE, DELETE ON kaoyan.* TO 'kaoyan'@'localhost'; FLUSH PRIVILEGES;"
 ```
 
-> **已有 MySQL 数据卷升级**：`docker-entrypoint-initdb.d` 仅在数据卷首次创建时执行，旧卷需手工重放 `db/init-mysql.sql`；若库中已存在旧的 4 个单列索引，请先执行
-> `ALTER TABLE major_enrollment DROP INDEX idx_enrollment_major, DROP INDEX idx_enrollment_mldm, DROP INDEX idx_enrollment_major_name, DROP INDEX idx_enrollment_initial_exam;`
-> 再重放脚本建立新的覆盖索引（详见工作区《阶段一二审查修正压测回归报告-2027-01-01.md》H2↔MySQL 差异清单）。本仓库的 MySQL 脚本尚未在 MySQL 8 实机回归。
+| 项 | 值 |
+|---|---|
+| 数据库 | `kaoyan`（字符集 `utf8mb4` / 排序规则 `utf8mb4_unicode_ci`，13 张表） |
+| 连接参数 | `jdbc:mysql://localhost:3306/kaoyan?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_unicode_ci&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false`（见 `application-mysql.yml`，可用 `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` 覆盖） |
+| 应用账号 | `kaoyan`@`localhost`（`caching_sha2_password`），权限 `SELECT, INSERT, UPDATE, DELETE ON kaoyan.*` |
+| 维护账号 | `root`@`localhost`（仅初始化/DDL/迁移使用，不写入应用配置） |
 
-### 3.1 H2 启动期数据初始化
+> 注意：JDBC 的 `characterEncoding` 必须写 Java 字符集名 `UTF-8`（`mysql-connector-j 9.x` 不认 `utf8mb4`，会报 `Unsupported character encoding 'utf8mb4'`）；服务端字符集为 utf8mb4，排序规则通过 `connectionCollation=utf8mb4_unicode_ci` 与库对齐。
+
+#### 3.2 启动（mysql profile）
+
+```bash
+# 初始账号密码（sys_user 为空时创建 admin / demo / stu1~stu5；8~30 位且同时含字母与数字；留空则随机生成并只在启动日志打印一次）
+export SPRING_PROFILES_ACTIVE=mysql
+export KAOYAN_JWT_SECRET="$(openssl rand -base64 48)"
+export KAOYAN_ADMIN_PASSWORD="Admin@2027"
+export KAOYAN_DEMO_PASSWORD="Demo@2027"
+mvn spring-boot:run -Dspring-boot.run.profiles=mysql
+# 或打包运行：java -Xmx512m -jar backend/target/kaoyan-platform-1.0.0.jar --spring.profiles.active=mysql
+```
+
+`mysql` profile 关闭了 H2 语法的自动建表/种子/迁移（`kaoyan.seed.auto=false`、`spring.sql.init.mode=never`），表结构与数据全部由 `db/init-mysql.sql` 负责；重启不会覆盖管理端修改。
+
+#### 3.3 维护
+
+- 表结构或种子/迁移脚本变更后：`python db/gen-mysql.py` 重新生成 `db/init-mysql.sql`，再重放即可（DDL 幂等、种子 `INSERT IGNORE`、迁移幂等）。
+- **已有 MySQL 数据卷升级**：`docker-entrypoint-initdb.d` 仅在数据卷首次创建时执行，旧卷需手工重放 `db/init-mysql.sql`；若库中已存在旧的 4 个单列索引，请先执行
+  `ALTER TABLE major_enrollment DROP INDEX idx_enrollment_major, DROP INDEX idx_enrollment_mldm, DROP INDEX idx_enrollment_major_name, DROP INDEX idx_enrollment_initial_exam;`
+  再重放脚本建立新的覆盖索引。
+- 本地独立 MySQL 8 实例（验证用）：工作区 `E:/WorkBuddyData/2026-12-29-20-42-19/mysql-new`（MySQL 8.0.37，端口 3306，仅监听 127.0.0.1，独立 `data/` 与 `my.ini`），用 `start-mysql.cmd` / `status-mysql.cmd` / `stop-mysql.cmd` 启停；与仓库旧 `MySQL80` 服务无关。实测结论见工作区《MySQL配置与测试报告-2027-01-01.md》。
+
+### 3.4 H2 启动期数据初始化（默认运行方式）
 
 - `schema.sql`：幂等 DDL（建表 / 补列 / 覆盖索引），每次启动执行，不含业务 UPDATE；
 - `seed-base.sql`：基础种子（`sys_dict` 字典等），按文件头 `seed-version` 版本化重放；

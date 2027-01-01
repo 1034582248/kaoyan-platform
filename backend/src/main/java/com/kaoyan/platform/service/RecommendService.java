@@ -240,8 +240,12 @@ public class RecommendService {
         cache.clear();
     }
 
-    /** 缓存运行指标（管理端巡检用）：桶数、条目数、估算字节数、命中/未命中/淘汰/清理计数、当前目录版本 */
+    /**
+     * 缓存运行指标（管理端巡检用）：桶数、条目数、估算字节数、命中/未命中/淘汰/清理计数、当前目录版本。
+     * 先做一次统一目录版本校验：管理端写入 bump 后无需等下一次推荐请求，巡检即可看到最新 epoch 并触发应有的缓存失效。
+     */
     public Map<String, Object> cacheStats() {
+        ensureCatalogFresh();
         RecommendCache.Stats s = cache == null
                 ? new RecommendCache.Stats(0, 0, 0, 0, 0, 0, 0) : cache.stats();
         CatalogVersionService.Version v = catalogVersion;

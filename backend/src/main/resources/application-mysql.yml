@@ -1,12 +1,21 @@
 # 生产/实验室 MySQL 8 配置（数据库主线）：--spring.profiles.active=mysql 启用
-# 首次使用请先执行 db/init-mysql.sql 建库建表并导入种子数据，
-# 本 profile 关闭 Spring SQL 初始化（种子脚本为 H2 MERGE 语法，MySQL 使用 db/init-mysql.sql）。
+# 首次使用请先执行 db/init-mysql.sql 建库建表并导入种子初始数据（需 DDL 权限的账号，如 root）：
+#   mysql -uroot -p < db/init-mysql.sql
+# 本 profile 关闭 Spring SQL 初始化与种子导入（seed-*.sql 为 H2 语法，MySQL 由 init-mysql.sql 负责）。
+#
+# 账号与权限（最小权限原则，2027-01-01 本地实例验证）：
+#   数据库：kaoyan（utf8mb4 / utf8mb4_unicode_ci）
+#   应用账号：'kaoyan'@'localhost'，仅授予 kaoyan.* 的 SELECT, INSERT, UPDATE, DELETE（无 DDL/无 mysql 库访问）
+#   建库/导入/变更表结构请使用 root 或具备 DDL 权限的维护账号；生产环境用环境变量
+#   SPRING_DATASOURCE_URL / SPRING_DATASOURCE_USERNAME / SPRING_DATASOURCE_PASSWORD 覆盖下列默认值。
 spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/kaoyan?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-    username: root
-    password: "123456"
+    # 注意：characterEncoding 必须是 Java 字符集名 UTF-8（mysql-connector-j 9.x 不认 utf8mb4，会报 Unsupported character encoding）；
+    # 服务端字符集为 utf8mb4，连接排序规则显式对齐库的 utf8mb4_unicode_ci，避免连接默认 utf8mb4_0900_ai_ci 与列排序规则混用。
+    url: jdbc:mysql://localhost:3306/kaoyan?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_unicode_ci&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: kaoyan
+    password: "Kaoyan@2027"
     # 全量数据（14 万专业行）下的连接池基线；按部署机器可调
     hikari:
       maximum-pool-size: 10
