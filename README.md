@@ -109,12 +109,12 @@ mvn spring-boot:run -Dspring-boot.run.profiles=mysql
 - 表结构或种子/迁移脚本变更后：`python db/gen-mysql.py` 重新生成 `db/init-mysql.sql`，再重放即可（DDL 幂等、种子 `INSERT IGNORE`、迁移幂等）。
 - **已有 MySQL 数据卷升级**：`docker-entrypoint-initdb.d` 仅在数据卷首次创建时执行，旧卷需手工重放 `db/init-mysql.sql`；若库中已存在旧的 4 个单列索引，请先执行
   `ALTER TABLE major_enrollment DROP INDEX idx_enrollment_major, DROP INDEX idx_enrollment_mldm, DROP INDEX idx_enrollment_major_name, DROP INDEX idx_enrollment_initial_exam;`
-  再重放脚本建立新的覆盖索引。
+  再重放脚本建立新的覆盖索引。重放脚本同时会自动创建「专业代码+年度」预筛覆盖索引 `idx_enrollment_year_major_code_school(year, major_code, school_id)` 与行为唯一索引 `uk_behavior_user_school_type(user_id, school_id, behavior_type)`（建唯一索引前自动按该键幂等去重、保留最新一条，无需手工清理）。
 - 本地独立 MySQL 8 实例（验证用）：工作区 `E:/WorkBuddyData/2026-12-29-20-42-19/mysql-new`（MySQL 8.0.37，端口 3306，仅监听 127.0.0.1，独立 `data/` 与 `my.ini`），用 `start-mysql.cmd` / `status-mysql.cmd` / `stop-mysql.cmd` 启停；与仓库旧 `MySQL80` 服务无关。实测结论见工作区《MySQL配置与测试报告-2027-01-01.md》。
 
 ### 3.4 H2 启动期数据初始化（默认运行方式）
 
-- `schema.sql`：幂等 DDL（建表 / 补列 / 覆盖索引），每次启动执行，不含业务 UPDATE；
+- `schema.sql`：幂等 DDL（建表 / 补列 / 覆盖索引 / 行为唯一约束，建唯一索引前按业务键幂等去重保留最新一条），每次启动执行，不含业务 UPDATE；
 - `seed-base.sql`：基础种子（`sys_dict` 字典等），按文件头 `seed-version` 版本化重放；
 - `seed-biz.sql`：业务种子（院校 / 招生 / 录取 / 资讯），仅业务表全空且 `sys_meta.seed.biz.initialized` 未置位时导入一次，之后重启不会覆盖管理端修改；
 - `migrations/V*.sql`：版本化数据迁移（`V001` 门类回填、`V002` 学科评估 0812: 前缀白名单），一次性执行并记录 `sys_migration`；

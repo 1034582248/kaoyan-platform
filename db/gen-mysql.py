@@ -29,7 +29,7 @@ SRC = ROOT / "backend" / "src" / "main" / "resources"
 OUT = ROOT / "db" / "init-mysql.sql"
 
 INDEX_RE = re.compile(
-    r"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\s*\(([^)]*)\)\s*;",
+    r"CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+ON\s+(\w+)\s*\(([^)]*)\)\s*;",
     re.IGNORECASE,
 )
 MERGE_RE = re.compile(r"MERGE\s+INTO\s+(\w+)\s*(\([^)]*\))?\s*KEY\s*\(id\)\s*VALUES", re.IGNORECASE)
@@ -42,8 +42,9 @@ SEED_VERSION_RE = re.compile(r"seed-version:\s*(\S+)")
 
 
 def convert_index(match: re.Match) -> str:
-    name, table, cols = match.group(1), match.group(2), match.group(3)
-    create = f"CREATE INDEX {name} ON {table} ({cols})"
+    unique = "UNIQUE " if match.group(1) else ""
+    name, table, cols = match.group(2), match.group(3), match.group(4)
+    create = f"CREATE {unique}INDEX {name} ON {table} ({cols})"
     return (
         f"-- 索引 {name}（幂等：已存在则跳过）\n"
         f"SET @ddl := (SELECT IF(COUNT(*) = 0, '{create}', 'SELECT 1')\n"

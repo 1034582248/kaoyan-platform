@@ -84,6 +84,12 @@ class KaoyanPlatformIntegrationTest {
     @Autowired
     private com.kaoyan.platform.service.DictLogService dictLogService;
 
+    @Autowired
+    private com.kaoyan.platform.service.BehaviorService behaviorService;
+
+    @Autowired
+    private com.kaoyan.platform.mapper.UserBehaviorMapper userBehaviorMapper;
+
     @Test
     @DisplayName("列表筛选：按门类与专业名称过滤，命中专业须匹配条件，majorCount 为该校命中专业数")
     void listFilterByGateAndMajorName() {
@@ -1220,6 +1226,40 @@ class KaoyanPlatformIntegrationTest {
 
     @Autowired
     private com.kaoyan.platform.config.RecommendProperties recommendProperties;
+
+    @Test
+    @DisplayName("用户行为唯一约束（2027-01-01）：收藏 toggle 原子往返、浏览 upsert 单行、类型互不干扰")
+    void behaviorUniqueUpsertAndFavoriteToggle() {
+        Long userId = registerUser("beh_user", "beh12345");
+        // 收藏 toggle：未收藏 → 收藏(true) → 取消(false)，行数随之 1 → 0
+        assertThat(behaviorService.toggleFavorite(userId, 1L)).isTrue();
+        assertThat(behaviorService.isFavorite(userId, 1L)).isTrue();
+        assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_FAVORITE)).isEqualTo(1L);
+        assertThat(behaviorService.toggleFavorite(userId, 1L)).isFalse();
+        assertThat(behaviorService.isFavorite(userId, 1L)).isFalse();
+        assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_FAVORITE)).isEqualTo(0L);
+
+        // 浏览重复记录只保留一行（upsert 刷新时间），history 每校一条
+        behaviorService.record(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW);
+        behaviorService.record(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW);
+        behaviorService.record(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW);
+        assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW)).isEqualTo(1L);
+        assertThat(behaviorService.history(userId, 20)).hasSize(1);
+
+        // 同一院校的收藏与浏览互不覆盖（唯一键含 behavior_type）
+        assertThat(behaviorService.toggleFavorite(userId, 1L)).isTrue();
+        assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_FAVORITE)).isEqualTo(1L);
+        assertThat(countBehavior(userId, 1L, com.kaoyan.platform.entity.UserBehavior.TYPE_VIEW)).isEqualTo(1L);
+        assertThat(behaviorService.favorites(userId)).hasSize(1);
+        assertThat(behaviorService.history(userId, 20)).hasSize(1);
+    }
+
+    private Long countBehavior(Long userId, Long schoolId, int type) {
+        return userBehaviorMapper.selectCount(new LambdaQueryWrapper<com.kaoyan.platform.entity.UserBehavior>()
+                .eq(com.kaoyan.platform.entity.UserBehavior::getUserId, userId)
+                .eq(com.kaoyan.platform.entity.UserBehavior::getSchoolId, schoolId)
+                .eq(com.kaoyan.platform.entity.UserBehavior::getBehaviorType, type));
+    }
 
     private Long registerUser(String username, String password) {
         Map<String, Object> result = authService.register(username, password, username);

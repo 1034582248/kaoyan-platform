@@ -1,14 +1,16 @@
 package com.kaoyan.platform.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.kaoyan.platform.entity.SchoolInfo;
 import com.kaoyan.platform.entity.UserBehavior;
 import com.kaoyan.platform.mapper.SchoolInfoMapper;
 import com.kaoyan.platform.mapper.UserBehaviorMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,19 +19,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * 用户行为：浏览记录、收藏（toggle）、行为历史。
- * - 浏览记录做去重限频：同一用户对同一院校 30 分钟内只记一条（更新而不是新增）；
+ * - (user_id, school_id, behavior_type) 唯一（uk_behavior_user_school_type）：浏览/对比 upsert 单行，收藏 toggle 原子化；
  * - 收藏状态支持批量查询，避免列表页 N+1。
  */
 @Service
 @RequiredArgsConstructor
 public class BehaviorService {
-
-    /** 同一院校浏览记录的最小间隔 */
-    private static final Duration VIEW_DEDUP = Duration.ofMinutes(30);
 
     private final UserBehaviorMapper behaviorMapper;
     private final SchoolInfoMapper schoolMapper;
@@ -38,58 +39,142 @@ public class BehaviorService {
     /** 收藏变更触发推荐缓存失效的最小间隔：避免高频收藏把推荐缓存整体清空，同时保证全局行为变化最多 60s 内生效 */
     private static final long FAVORITE_BUMP_INTERVAL_MILLIS = 60_000L;
 
-    /** 记录浏览/对比行为（浏览做去重限频） */
+    /**
+     * 行为写入按键分段锁（2 的幂，固定数组避免按用户×院校无限增长）：
+     * 同一 (userId, schoolId) 的 toggle/record 在进程内串行执行。
+     * 原因（2027-01-01 MySQL 8 并发实测）：并发 DELETE + INSERT 同一 (user_id, school_id, behavior_type) 时，
+     * MySQL 在唯一索引同一 gap 上做 duplicate-check 会各自持有 S gap 锁再请求 insert intention，互相等待而死锁
+     * （32 并发同点 1064 次请求出现 184 次 1213 死锁 500）；按键串行后同键不再并发写，死锁与重复行均消失。
+     */
+    private static final int LOCK_STRIPES = 256;
+
+    /** 跨实例兜底重试次数：多实例部署时进程锁不互斥，同键并发偶发死锁由唯一约束 + 重试收敛（单实例不会触发） */
+    private static final int WRITE_MAX_ATTEMPTS = 3;
+
+    private final ReentrantLock[] keyLocks = new ReentrantLock[LOCK_STRIPES];
+
+    {
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            keyLocks[i] = new ReentrantLock();
+        }
+    }
+
+    /**
+     * 记录浏览/对比行为：同一用户对同一院校同一行为只保留一行（最新时间）。
+     * 先按唯一键刷新 time；不存在再插入，并发首次写入撞唯一键时回退为刷新，保证不会产生重复行。
+     * 浏览历史本就按院校去重展示最近一次（见 {@link #history}），由「30 分钟内更新、超时新增」改为单行 upsert 后对外语义不变。
+     */
     public void record(Long userId, Long schoolId, int type) {
         if (userId == null) {
             return;
         }
-        if (type == UserBehavior.TYPE_VIEW) {
-            UserBehavior last = behaviorMapper.selectOne(new LambdaQueryWrapper<UserBehavior>()
-                    .eq(UserBehavior::getUserId, userId)
-                    .eq(UserBehavior::getSchoolId, schoolId)
-                    .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_VIEW)
-                    .orderByDesc(UserBehavior::getCreateTime)
-                    .last("LIMIT 1"));
-            if (last != null && last.getCreateTime() != null
-                    && Duration.between(last.getCreateTime(), LocalDateTime.now()).compareTo(VIEW_DEDUP) < 0) {
-                // 30 分钟内重复浏览：只刷新时间，不新增记录
-                last.setCreateTime(LocalDateTime.now());
-                behaviorMapper.updateById(last);
-                return;
-            }
+        ReentrantLock lock = lockFor(userId, schoolId);
+        lock.lock();
+        try {
+            retryOnLockConflict(() -> {
+                upsertBehavior(userId, schoolId, type);
+                return Boolean.TRUE;
+            });
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void upsertBehavior(Long userId, Long schoolId, int type) {
+        LocalDateTime now = LocalDateTime.now();
+        if (touch(userId, schoolId, type, now)) {
+            return;
         }
         UserBehavior b = new UserBehavior();
         b.setUserId(userId);
         b.setSchoolId(schoolId);
         b.setBehaviorType(type);
-        b.setCreateTime(LocalDateTime.now());
-        behaviorMapper.insert(b);
+        b.setCreateTime(now);
+        try {
+            behaviorMapper.insert(b);
+        } catch (DuplicateKeyException e) {
+            // 并发下另一请求已写入同一 (user, school, type)：刷新时间为本次时间即可
+            touch(userId, schoolId, type, now);
+        }
     }
 
-    /** 收藏 toggle：已收藏则取消，返回最新收藏状态 */
-    public boolean toggleFavorite(Long userId, Long schoolId) {
-        UserBehavior exist = behaviorMapper.selectOne(new LambdaQueryWrapper<UserBehavior>()
+    /** 按唯一键刷新行为时间，返回是否命中已有行 */
+    private boolean touch(Long userId, Long schoolId, int type, LocalDateTime time) {
+        return behaviorMapper.update(null, new LambdaUpdateWrapper<UserBehavior>()
                 .eq(UserBehavior::getUserId, userId)
                 .eq(UserBehavior::getSchoolId, schoolId)
-                .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_FAVORITE)
-                .last("LIMIT 1"));
+                .eq(UserBehavior::getBehaviorType, type)
+                .set(UserBehavior::getCreateTime, time)) > 0;
+    }
+
+    /**
+     * 收藏 toggle：已收藏则取消，返回最新收藏状态。
+     *
+     * <p>原子写法（依赖唯一索引 uk_behavior_user_school_type）：先按唯一键直接 DELETE，删到行说明原已收藏 → 返回 false；
+     * 删不到则插入，若并发下另一请求刚刚插入同一收藏而撞唯一键（DuplicateKeyException），视为已收藏返回 true。
+     * 旧实现 selectOne 后再 insert 在并发双点同一院校时会插入两行重复收藏；新写法由「同键进程内串行锁 + 唯一键兜底」
+     * 保证任意并发交错下都不会出现重复行；同键并发写被串行化后也消除了 MySQL 唯一索引 gap 上的并发插入死锁。</p>
+     */
+    public boolean toggleFavorite(Long userId, Long schoolId) {
+        ReentrantLock lock = lockFor(userId, schoolId);
         boolean result;
-        if (exist != null) {
-            behaviorMapper.deleteById(exist.getId());
-            result = false;
-        } else {
-            UserBehavior b = new UserBehavior();
-            b.setUserId(userId);
-            b.setSchoolId(schoolId);
-            b.setBehaviorType(UserBehavior.TYPE_FAVORITE);
-            b.setCreateTime(LocalDateTime.now());
-            behaviorMapper.insert(b);
-            result = true;
+        lock.lock();
+        try {
+            result = retryOnLockConflict(() -> deleteThenInsertFavorite(userId, schoolId));
+        } finally {
+            lock.unlock();
         }
         // 全体用户收藏参与推荐 ItemCF：节流 bump 目录版本，使其它用户的推荐缓存最多 60s 内感知行为变化；
         // 本人推荐结果由缓存 key 中的收藏指纹即时区分。
         catalogVersionService.bumpThrottled("用户收藏变更", FAVORITE_BUMP_INTERVAL_MILLIS);
         return result;
+    }
+
+    private boolean deleteThenInsertFavorite(Long userId, Long schoolId) {
+        int deleted = behaviorMapper.delete(new LambdaQueryWrapper<UserBehavior>()
+                .eq(UserBehavior::getUserId, userId)
+                .eq(UserBehavior::getSchoolId, schoolId)
+                .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_FAVORITE));
+        if (deleted > 0) {
+            return false;
+        }
+        UserBehavior b = new UserBehavior();
+        b.setUserId(userId);
+        b.setSchoolId(schoolId);
+        b.setBehaviorType(UserBehavior.TYPE_FAVORITE);
+        b.setCreateTime(LocalDateTime.now());
+        try {
+            behaviorMapper.insert(b);
+            return true;
+        } catch (DuplicateKeyException e) {
+            // 并发下另一请求已收藏同一院校：本次视为已收藏，不重复插入
+            return true;
+        }
+    }
+
+    /** (userId, schoolId) 哈希到固定分段锁（同一键必同锁，不同键冲突概率 1/256） */
+    private ReentrantLock lockFor(Long userId, Long schoolId) {
+        long h = userId * 31L + schoolId;
+        return keyLocks[(int) ((h ^ (h >>> 32)) & (LOCK_STRIPES - 1))];
+    }
+
+    /** 多实例并发写同键偶发死锁（1213）或锁等待超时时的有限重试；每次重试间隔 10/20ms */
+    private <T> T retryOnLockConflict(Supplier<T> action) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return action.get();
+            } catch (PessimisticLockingFailureException e) {
+                if (attempt >= WRITE_MAX_ATTEMPTS) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(10L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
     }
 
     /** 批量查询收藏状态（一次 SQL，避免列表页逐行查询） */

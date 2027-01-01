@@ -218,6 +218,16 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_school_mldm_ma
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_school_mldm_major');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 「专业代码前缀 + 年度」预筛覆盖索引（2027-01-01 MySQL 8 全量实测）：
+--   selectSchoolIdsByEnrollment 的 majorCode LIKE 'xxxx%' AND year=? 预筛原先走 (major_code, school_id) 需回表取 year 过滤
+--   （14 万行下扫 7,675 行、30.7ms）；年度等值在前 + 专业代码前缀范围 + school_id 覆盖，只扫当年命中行（3,318 行）免回表 → 2.8ms。
+--   列顺序不按 majorCode 在前：前缀 LIKE 是范围条件，若 majorCode 在前则年度无法收窄扫描范围（实测 8.9ms，仍扫全部年度 7,675 行）。
+--   仅 majorCode 无年度的查询继续走 (major_code, school_id)（6.7ms）；仅年度走 idx_enrollment_school_year 覆盖跳跃扫描。
+-- 索引 idx_enrollment_year_major_code_school（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_year_major_code_school ON major_enrollment (year, major_code, school_id)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_year_major_code_school');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_admission_enrollment（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_admission_enrollment ON admission_data (enrollment_id)', 'SELECT 1')
   FROM information_schema.statistics
@@ -237,6 +247,23 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_behavior_type_time ON user_behavior (behavior_type, create_time)', 'SELECT 1')
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'user_behavior' AND index_name = 'idx_behavior_type_time');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 用户行为唯一约束（2027-01-01）：同一 (user_id, school_id, behavior_type) 只允许一行。
+--   收藏 toggle 原子化（BehaviorService.toggleFavorite：先按唯一键删除，删不到再插入，并发撞唯一键视为已收藏），
+--   根治旧实现 select-then-insert 在并发双点同一院校时产生重复收藏行的问题；
+--   浏览/对比改为 upsert 单行（record：存在则刷新 create_time），history 本就按院校去重展示最近一次，对外语义不变。
+-- 存量库升级前幂等去重（保留每组最新一条：create_time 最大，并列取 id 最大；空库/无重复时不影响数据）。
+DELETE FROM user_behavior WHERE id IN (
+    SELECT id FROM (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id, school_id, behavior_type
+                                      ORDER BY create_time DESC, id DESC) AS rn
+        FROM user_behavior
+    ) t WHERE t.rn > 1
+);
+-- 索引 uk_behavior_user_school_type（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE UNIQUE INDEX uk_behavior_user_school_type ON user_behavior (user_id, school_id, behavior_type)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'user_behavior' AND index_name = 'uk_behavior_user_school_type');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_record_user_time（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_record_user_time ON recommend_record (user_id, create_time)', 'SELECT 1')
