@@ -164,6 +164,64 @@ class KaoyanPlatformIntegrationTest {
     }
 
     @Test
+    @DisplayName("专业选项字典：目录版本变化后重建快照（新增专业即时可见/门类过滤/覆盖院校数/排序）；门类+院校条件走 EXISTS 路径")
+    void majorOptionsDictTracksCatalogVersion() {
+        // 目录新增：2 所院校开设同一新专业（门类 13）
+        for (long sid : List.of(1L, 2L)) {
+            MajorEnrollment e = new MajorEnrollment();
+            e.setYear(2031);
+            e.setSchoolId(sid);
+            e.setMajorCode("T7DIC001");
+            e.setMajorName("字典选项刷新验证专业");
+            e.setInitialExam("测试科目");
+            e.setRetestNote("官方未公布");
+            e.setDataSource("字典测试");
+            e.setDwzymc("");
+            e.setXxfs("全日制");
+            e.setMldm("13");
+            e.setMlmc("艺术学");
+            majorEnrollmentMapper.insert(e);
+        }
+        // catalog-check-seconds=0：每次请求按目录版本（最新年度+最大主键）重建快照，新增专业立即可搜
+        List<MajorOption> hit = dictLogService.majorOptions("字典选项刷新", "13", 10);
+        assertThat(hit).hasSize(1);
+        assertThat(hit.get(0).getMajorCode()).isEqualTo("T7DIC001");
+        assertThat(hit.get(0).getMajorName()).isEqualTo("字典选项刷新验证专业");
+        assertThat(hit.get(0).getMldm()).isEqualTo("13");
+        assertThat(hit.get(0).getSchoolCount()).isEqualTo(2);
+        // 专业代码包含匹配
+        assertThat(dictLogService.majorOptions("T7DIC", null, 10))
+                .anyMatch(o -> "T7DIC001".equals(o.getMajorCode()));
+        // 门类不匹配时为空
+        assertThat(dictLogService.majorOptions("字典选项刷新", "08", 10)).isEmpty();
+        // 排序口径：覆盖院校数降序，同覆盖数按专业代码升序；每个专业代码仅一条
+        List<MajorOption> all = dictLogService.majorOptions(null, null, 200);
+        assertThat(all).isNotEmpty();
+        assertThat(all.stream().map(MajorOption::getMajorCode).distinct().count()).isEqualTo(all.size());
+        for (int i = 1; i < all.size(); i++) {
+            MajorOption a = all.get(i - 1);
+            MajorOption b = all.get(i);
+            assertThat(a.getSchoolCount()).isGreaterThanOrEqualTo(b.getSchoolCount());
+            if (a.getSchoolCount().equals(b.getSchoolCount())) {
+                assertThat(a.getMajorCode().compareTo(b.getMajorCode())).isLessThanOrEqualTo(0);
+            }
+        }
+
+        // 列表「专业代码前缀 + 门类 + 院校名」：相关 EXISTS 下推路径，total 与 records 一致且命中行满足全部条件
+        Map<String, Object> page = schoolService.page(1, 10, "北京", null, null, null, "T7DIC", null, null,
+                "13", null, null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> rows = (List<SchoolListItem>) page.get("records");
+        assertThat(((Number) page.get("total")).longValue()).isEqualTo(2);
+        assertThat(rows).hasSize(2);
+        for (SchoolListItem r : rows) {
+            assertThat(r.name()).contains("北京");
+            assertThat(r.majorCode()).startsWith("T7DIC");
+            assertThat(r.majorCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
     @DisplayName("列表筛选：按初试科目 408 过滤时，展示的专业必须命中筛选条件，且分数线取最新年度")
     void listFilterShowsMatchedMajorAndLatestLine() {
         Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, "408", null, null, null, null, null);

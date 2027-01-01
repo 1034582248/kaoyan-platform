@@ -1,6 +1,7 @@
 package com.kaoyan.platform.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.kaoyan.platform.common.BizException;
 import com.kaoyan.platform.config.RecommendProperties;
@@ -25,9 +26,9 @@ import java.util.stream.Collectors;
 
 /**
  * 院校信息展示与筛选。
- * 分页与过滤全部下推到 SQL：先按招生条件筛出院校 ID，再对 school_info 分页，
- * 最后只加载当前页院校的招生记录、录取数据与收藏状态（避免全表扫描与 N+1 查询）。
- * 专业名称模糊搜索走「专业名称字典内存预过滤 + SQL IN 回表」，不对全量招生行做 LIKE。
+ * 分页与过滤全部下推到 SQL：招生条件按条件类型选择「相关 EXISTS 点查」或「DISTINCT 命中院校 ID + IN 分页」
+ * （见 {@code SchoolInfoMapper#selectSchoolPage}），当前页只加载该页院校的招生展示行、录取数据与收藏状态。
+ * 专业名称模糊搜索走「专业名称字典内存预过滤 + SQL IN 回表」，不对全量招生行做 LIKE（见 {@link MajorDictService}）。
  */
 @Service
 @RequiredArgsConstructor
@@ -37,14 +38,8 @@ public class SchoolService {
     private final MajorEnrollmentMapper enrollmentMapper;
     private final AdmissionDataMapper admissionMapper;
     private final BehaviorService behaviorService;
+    private final MajorDictService majorDictService;
     private final RecommendProperties props;
-
-    /**
-     * 专业名称字典（去重专业名列表，按目录校验间隔刷新）：把列表「专业名称模糊搜索」从
-     * 对全量招生行做 LIKE 的全表扫描，改为「内存字典预过滤 + SQL IN 回表」，耗时与总行数无关。
-     */
-    private volatile List<String> majorNameDict = List.of();
-    private volatile long majorNameDictLoadedAt;
 
     /**
      * 院校分页筛选。
@@ -62,35 +57,28 @@ public class SchoolService {
         // 无任何名称命中时直接返回空页，不下发任何全表扫描查询。
         List<String> majorNames = null;
         if (notBlank(majorName)) {
-            majorNames = majorNamesMatching(majorName);
+            majorNames = majorDictService.matchNames(majorName);
             if (majorNames.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
             }
         }
 
-        LambdaQueryWrapper<SchoolInfo> sqw = new LambdaQueryWrapper<SchoolInfo>()
-                .like(notBlank(keyword), SchoolInfo::getName, keyword)
-                .eq(notBlank(province), SchoolInfo::getProvince, province)
-                .eq(notBlank(level), SchoolInfo::getLevel, level)
-                .orderByAsc(SchoolInfo::getName);
-        if (notBlank(eval)) {
-            // 学科评估档位匹配：兼容「学科:档位」多学科格式（0812:A+ / 0812:A+;0835:B）与历史纯档位值
-            sqw.and(w -> w.eq(SchoolInfo::getDisciplineEval, eval)
-                    .or().apply("CONCAT(';', CONCAT(discipline_eval, ';')) LIKE CONCAT('%:', CONCAT({0}, ';%'))", eval));
-        }
-
-        if (hasEnrollmentFilter) {
-            // 招生条件在 SQL 侧先取命中院校 ID（DISTINCT 投影，最多院校数行，不把全量专业行拉进内存），
-            // 再对 school_info 分页（同条件在 count 与数据查询中复用同一份 ID 集合）。
-            List<Long> schoolIds = enrollmentMapper.selectSchoolIdsByEnrollment(
+        // 招生条件下推方式二选一：
+        // - 门类 / 专业代码前缀 / 年度：条件有索引且命中面通常较广 → 相关 EXISTS 由 school_info 侧逐校点查；
+        // - 专业名称 / 初试科目 / 学习方式：在大量院校上都不命中，相关 EXISTS 会逐校扫完该校全部招生行，
+        //   故先 SQL 侧 DISTINCT 出命中院校 ID（专业名称走索引），再以 id IN (...) 分页。
+        boolean useExists = hasEnrollmentFilter && !notBlank(majorName) && !notBlank(initialExam) && !notBlank(xxfs);
+        List<Long> schoolIds = null;
+        if (hasEnrollmentFilter && !useExists) {
+            schoolIds = enrollmentMapper.selectSchoolIdsByEnrollment(
                     majorCode, initialExam, year, mldm, xxfs, majorNames);
             if (schoolIds.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
             }
-            sqw.in(SchoolInfo::getId, schoolIds);
         }
 
-        Page<SchoolInfo> page = schoolMapper.selectPage(new Page<>(pageNo, pageSize), sqw);
+        IPage<SchoolInfo> page = schoolMapper.selectSchoolPage(new Page<>(pageNo, pageSize),
+                keyword, province, level, eval, majorCode, year, mldm, useExists, schoolIds);
         List<SchoolInfo> schools = page.getRecords();
         if (schools.isEmpty()) {
             return pageResult(page, List.of());
@@ -212,32 +200,7 @@ public class SchoolService {
         return s != null && !s.isBlank();
     }
 
-    /**
-     * 按关键词在专业名称字典中做包含匹配（等价于原 SQL 的 major_name LIKE '%kw%'，作用在去重名称集合上）。
-     * 字典按配置的目录校验间隔（kaoyan.recommend.catalog-check-seconds）刷新；<=0 时每次重新加载。
-     */
-    private List<String> majorNamesMatching(String keyword) {
-        List<String> dict = majorNameDict;
-        long ttl = Math.max(0, props.getCatalogCheckSeconds()) * 1000L;
-        if (dict.isEmpty() || System.currentTimeMillis() - majorNameDictLoadedAt >= ttl) {
-            synchronized (this) {
-                if (majorNameDict.isEmpty() || System.currentTimeMillis() - majorNameDictLoadedAt >= ttl) {
-                    majorNameDict = List.copyOf(enrollmentMapper.distinctMajorNames());
-                    majorNameDictLoadedAt = System.currentTimeMillis();
-                }
-                dict = majorNameDict;
-            }
-        }
-        List<String> matched = new ArrayList<>();
-        for (String name : dict) {
-            if (name != null && name.contains(keyword)) {
-                matched.add(name);
-            }
-        }
-        return matched;
-    }
-
-    private Map<String, Object> pageResult(Page<SchoolInfo> page, List<SchoolListItem> items) {
+    private Map<String, Object> pageResult(IPage<SchoolInfo> page, List<SchoolListItem> items) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("total", page.getTotal());
         result.put("pageNo", page.getCurrent());

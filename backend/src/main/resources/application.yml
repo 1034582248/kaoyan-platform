@@ -71,7 +71,7 @@ kaoyan:
     cache-score-band: 10       # 推荐缓存分桶：分数段（分），桶内仍按精确意向指纹命中
     cache-max-per-bucket: 200  # 单桶条目上限，超出先清过期再淘汰最早到期
     cache-max-buckets: 200     # 分桶总数上限，超出淘汰最久未访问桶
-    catalog-check-seconds: 60  # 目录年度（MAX(year)）校验间隔，变化时整体清空缓存；同时用作专业名称字典刷新间隔
+    catalog-check-seconds: 60  # 目录版本（MAX(year)+MAX(id)）校验间隔：变化时清空推荐缓存并重建专业字典快照；<=0 每次重建
     record-keep: 200
     calc-threads: 0        # 推荐计算线程数，0 = 自动（max(2, 核数/2)）
     calc-queue-size: 32    # 推荐计算排队上限；队列满时直接降级为热门榜单，不在无界队列里堆积

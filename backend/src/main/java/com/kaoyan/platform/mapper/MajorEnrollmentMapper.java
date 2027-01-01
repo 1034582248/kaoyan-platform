@@ -11,34 +11,24 @@ import java.util.List;
 public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
 
     /**
-     * 专业选项搜索（意向页专业搜索选择器）：在 SQL 侧按专业代码/名称模糊过滤、按门类过滤，
-     * 按专业代码去重后按覆盖院校数降序返回，避免把全量专业行加载进内存。
-     *
-     * @param keyword 专业代码或名称关键词，可为空
-     * @param mldm    门类代码（如 08），可为空
-     * @param limit   返回上限
+     * 专业选项快照（一）：按（专业代码, 专业名称）分组，门类/门类名取 MIN。
+     * 同一专业代码若存在名称变体，则保留各名称分组，使关键词可按任一名称命中；
+     * 展示用专业名称取组内 MIN（与原 SQL 的 MIN(major_name) 口径一致）。
      */
     @Select("""
-            <script>
-            SELECT major_code, MIN(major_name) AS major_name, MIN(mldm) AS mldm, MIN(mlmc) AS mlmc,
-                   COUNT(DISTINCT school_id) AS school_count
+            SELECT major_code, major_name, MIN(mldm) AS mldm, MIN(mlmc) AS mlmc
             FROM major_enrollment
-            <where>
-              <if test="keyword != null and keyword != ''">
-                AND (major_code LIKE CONCAT('%', CONCAT(#{keyword}, '%'))
-                     OR major_name LIKE CONCAT('%', CONCAT(#{keyword}, '%')))
-              </if>
-              <if test="mldm != null and mldm != ''">
-                AND mldm = #{mldm}
-              </if>
-            </where>
-            GROUP BY major_code
-            ORDER BY school_count DESC, major_code ASC
-            LIMIT #{limit}
-            </script>
+            GROUP BY major_code, major_name
             """)
-    List<MajorOption> searchMajorOptions(@Param("keyword") String keyword, @Param("mldm") String mldm,
-                                          @Param("limit") int limit);
+    List<MajorOption> majorOptionNameGroups();
+
+    /** 专业选项快照（二）：按专业代码统计覆盖院校数（school_id 去重，同一院校多个名称只计一次） */
+    @Select("""
+            SELECT major_code, COUNT(DISTINCT school_id) AS school_count
+            FROM major_enrollment
+            GROUP BY major_code
+            """)
+    List<MajorOption> majorOptionSchoolCounts();
 
     /** 当前目录年度（最新招生年度）：推荐缓存按目录年度失效的版本号来源 */
     @Select("SELECT MAX(year) FROM major_enrollment")
@@ -52,12 +42,16 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
     List<String> distinctMajorNames();
 
     /**
-     * 列表筛选：按招生条件取命中院校 ID（SQL 侧 DISTINCT 投影，最多返回院校数行）。
-     * 只把 school_id 一列取回内存，不再把命中的全量专业行 selectList 进内存。
+     * 列表筛选（专业名称/初试科目/学习方式等选择性条件路径）：按招生条件取命中院校 ID
+     * （SQL 侧 DISTINCT 投影，最多返回院校数行）。只把 school_id 一列取回内存，
+     * 不再把命中的全量专业行 selectList 进内存。
      *
      * <p>majorNames 为应用侧用专业名称字典模糊匹配出的命中名称集合（调用方已保证非空），
-     * SQL 用 IN 走 idx_enrollment_major_name 回表，取代对全量行做 LIKE 的全表扫描：
-     * 实测 12 万行下 300~700ms → 1~30ms。</p>
+     * SQL 用 IN 走 idx_enrollment_major_name 回表，取代对全量行做 LIKE 的全表扫描：实测 12 万行下 300~700ms → 1~30ms。</p>
+     *
+     * <p>门类条件写成 {@code COALESCE(e.mldm, '') = #{mldm}}（语义与 {@code e.mldm = #{mldm}} 等价，NULL 仍不命中）：
+     * 防止优化器在「门类 + 另一条件」时误选 (mldm, school_id) 索引扫描整个门类（12 万行中 08 门类占绝大多数，
+     * 实测 400~500ms），裹一层表达式后由专业名称/专业代码索引驱动，降到 1~30ms。</p>
      */
     @Select("""
             <script>
@@ -74,7 +68,7 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
                 AND e.year = #{year}
               </if>
               <if test="mldm != null and mldm != ''">
-                AND e.mldm = #{mldm}
+                AND COALESCE(e.mldm, '') = #{mldm}
               </if>
               <if test="xxfs != null and xxfs != ''">
                 AND e.xxfs = #{xxfs}
@@ -97,6 +91,10 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
      * 列表页当前页院校的展示行：在 SQL 侧用窗口函数对每所院校只取一行（专业代码完全命中优先、
      * 其次年度倒序、专业代码升序、id 升序），并附带该校命中专业数（按专业代码去重）。
      * 每页最多返回 pageSize 行，不再把每校全部专业行取回 Java 做挑选与分组统计。
+     *
+     * <p>入参已限定为当前页最多 50 所院校，最优执行方式是按 school_id IN 逐校取行（约 3ms）。
+     * 门类条件同样写成 {@code COALESCE(e.mldm, '') = #{mldm}}，避免优化器改走 (mldm, school_id) 索引
+     * 扫完整个门类再筛 50 所学校（12 万行 40~60ms → 2~4ms）。</p>
      */
     @Select("""
             <script>
@@ -125,7 +123,7 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
                   AND e.year = #{year}
                 </if>
                 <if test="mldm != null and mldm != ''">
-                  AND e.mldm = #{mldm}
+                  AND COALESCE(e.mldm, '') = #{mldm}
                 </if>
                 <if test="xxfs != null and xxfs != ''">
                   AND e.xxfs = #{xxfs}
