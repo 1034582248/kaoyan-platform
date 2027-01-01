@@ -40,6 +40,116 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
     List<MajorOption> searchMajorOptions(@Param("keyword") String keyword, @Param("mldm") String mldm,
                                           @Param("limit") int limit);
 
+    /** 当前目录年度（最新招生年度）：推荐缓存按目录年度失效的版本号来源 */
+    @Select("SELECT MAX(year) FROM major_enrollment")
+    Integer latestCatalogYear();
+
+    /**
+     * 专业名称字典：去重后的全部专业名称（值域为专业名称种数，走 idx_enrollment_major_name 的松散索引扫描，约 1ms）。
+     * 供列表「专业名称模糊搜索」在应用侧先过滤出命中名称，再用 IN 回表查询，避免对全量招生行做 LIKE 全表扫描。
+     */
+    @Select("SELECT DISTINCT major_name FROM major_enrollment WHERE major_name IS NOT NULL AND major_name <> ''")
+    List<String> distinctMajorNames();
+
+    /**
+     * 列表筛选：按招生条件取命中院校 ID（SQL 侧 DISTINCT 投影，最多返回院校数行）。
+     * 只把 school_id 一列取回内存，不再把命中的全量专业行 selectList 进内存。
+     *
+     * <p>majorNames 为应用侧用专业名称字典模糊匹配出的命中名称集合（调用方已保证非空），
+     * SQL 用 IN 走 idx_enrollment_major_name 回表，取代对全量行做 LIKE 的全表扫描：
+     * 实测 12 万行下 300~700ms → 1~30ms。</p>
+     */
+    @Select("""
+            <script>
+            SELECT DISTINCT e.school_id
+            FROM major_enrollment e
+            <where>
+              <if test="majorCode != null and majorCode != ''">
+                AND e.major_code LIKE CONCAT(#{majorCode}, '%')
+              </if>
+              <if test="initialExam != null and initialExam != ''">
+                AND e.initial_exam LIKE CONCAT('%', CONCAT(#{initialExam}, '%'))
+              </if>
+              <if test="year != null">
+                AND e.year = #{year}
+              </if>
+              <if test="mldm != null and mldm != ''">
+                AND e.mldm = #{mldm}
+              </if>
+              <if test="xxfs != null and xxfs != ''">
+                AND e.xxfs = #{xxfs}
+              </if>
+              <if test="majorNames != null and majorNames.size() > 0">
+                AND e.major_name IN
+                <foreach collection="majorNames" item="mn" open="(" separator="," close=")">#{mn}</foreach>
+              </if>
+            </where>
+            </script>
+            """)
+    List<Long> selectSchoolIdsByEnrollment(@Param("majorCode") String majorCode,
+                                           @Param("initialExam") String initialExam,
+                                           @Param("year") Integer year,
+                                           @Param("mldm") String mldm,
+                                           @Param("xxfs") String xxfs,
+                                           @Param("majorNames") List<String> majorNames);
+
+    /**
+     * 列表页当前页院校的展示行：在 SQL 侧用窗口函数对每所院校只取一行（专业代码完全命中优先、
+     * 其次年度倒序、专业代码升序、id 升序），并附带该校命中专业数（按专业代码去重）。
+     * 每页最多返回 pageSize 行，不再把每校全部专业行取回 Java 做挑选与分组统计。
+     */
+    @Select("""
+            <script>
+            SELECT t.id, t.year, t.school_id, t.major_code, t.major_name, t.initial_exam, t.retest_exam,
+                   t.plan_num, t.major_count
+            FROM (
+                SELECT e.id, e.year, e.school_id, e.major_code, e.major_name, e.initial_exam, e.retest_exam,
+                       e.plan_num,
+                       COUNT(DISTINCT e.major_code) OVER (PARTITION BY e.school_id) AS major_count,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY e.school_id
+                           ORDER BY <if test="majorCode != null and majorCode != ''">
+                                        CASE WHEN e.major_code = #{majorCode} THEN 0 ELSE 1 END,</if>
+                                    e.year DESC, e.major_code ASC, e.id ASC
+                       ) AS rn
+                FROM major_enrollment e
+                WHERE e.school_id IN
+                <foreach collection="schoolIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                <if test="majorCode != null and majorCode != ''">
+                  AND e.major_code LIKE CONCAT(#{majorCode}, '%')
+                </if>
+                <if test="initialExam != null and initialExam != ''">
+                  AND e.initial_exam LIKE CONCAT('%', CONCAT(#{initialExam}, '%'))
+                </if>
+                <if test="year != null">
+                  AND e.year = #{year}
+                </if>
+                <if test="mldm != null and mldm != ''">
+                  AND e.mldm = #{mldm}
+                </if>
+                <if test="xxfs != null and xxfs != ''">
+                  AND e.xxfs = #{xxfs}
+                </if>
+                <if test="majorNames != null and majorNames.size() > 0">
+                  AND e.major_name IN
+                  <foreach collection="majorNames" item="mn" open="(" separator="," close=")">#{mn}</foreach>
+                </if>
+            ) t
+            WHERE t.rn = 1
+            </script>
+            """)
+    List<MajorEnrollment> pickForSchools(@Param("schoolIds") List<Long> schoolIds,
+                                         @Param("majorCode") String majorCode,
+                                         @Param("initialExam") String initialExam,
+                                         @Param("year") Integer year,
+                                         @Param("mldm") String mldm,
+                                         @Param("xxfs") String xxfs,
+                                         @Param("majorNames") List<String> majorNames);
+
+    /** 招生表最大主键：导出按主键区间分块扫描的上界 */
+    @Select("SELECT COALESCE(MAX(id), 0) FROM major_enrollment")
+    long maxEnrollmentId();
+
     /**
      * 推荐召回：按专业代码前缀在 SQL 侧过滤，同校同专业只保留最新年度一行（同年份优先全日制、id 小者），
      * 最多返回 limit 行。全量目录（约 14 万专业行）下避免全表加载进内存。

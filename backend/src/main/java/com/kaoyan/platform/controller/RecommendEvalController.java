@@ -2,6 +2,7 @@ package com.kaoyan.platform.controller;
 
 import com.kaoyan.platform.common.Result;
 import com.kaoyan.platform.service.RecommendEvaluator;
+import com.kaoyan.platform.service.RecommendService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,6 +20,7 @@ import java.util.Map;
 public class RecommendEvalController {
 
     private final RecommendEvaluator evaluator;
+    private final RecommendService recommendService;
 
     @GetMapping("/eval")
     public Result<Map<String, Object>> evaluate(@RequestParam(defaultValue = "5") int k,
@@ -30,5 +32,11 @@ public class RecommendEvalController {
     @GetMapping("/ablation")
     public Result<Map<String, Object>> ablation(@RequestParam(defaultValue = "5") int k) {
         return Result.ok(evaluator.ablation(k));
+    }
+
+    /** 推荐分桶缓存运行指标（桶数/条目数/命中/未命中/淘汰/当前目录年度） */
+    @GetMapping("/cache-stats")
+    public Result<Map<String, Object>> cacheStats() {
+        return Result.ok(recommendService.cacheStats());
     }
 }

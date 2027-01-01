@@ -1,6 +1,7 @@
 package com.kaoyan.platform.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -44,6 +45,10 @@ public class MajorEnrollment {
     private String yjxkmc;
     /** 数据来源标注 */
     private String dataSource;
+
+    /** 非表字段：列表页统计「当前筛选条件下该校命中的相关专业数」（pickForSchools 窗口查询附带） */
+    @TableField(exist = false)
+    private Integer majorCount;
 
     /** 研招网学科门类（代码→名称） */
     private static final java.util.Map<String, String> GATE_NAMES = java.util.Map.ofEntries(

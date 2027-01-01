@@ -6,6 +6,7 @@ import com.kaoyan.platform.entity.MajorEnrollment;
 import com.kaoyan.platform.security.LoginUser;
 import com.kaoyan.platform.service.EnrollmentAdminService;
 import com.kaoyan.platform.service.EnrollmentExcelService;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -90,11 +92,15 @@ public class EnrollmentController {
         return xlsx(excelService.template(), "考研信息导入模板.xlsx");
     }
 
-    /** 按当前筛选条件导出 Excel */
+    /** 按当前筛选条件导出 Excel（流式写出：SXSSF 滑动窗口 + 主键游标分页，14 万行不占满堆内存） */
     @GetMapping("/export")
-    public ResponseEntity<byte[]> export(@RequestParam(required = false) String keyword,
-                                         @RequestParam(required = false) Integer year) {
-        return xlsx(excelService.export(keyword, year), "考研信息导出.xlsx");
+    public void export(@RequestParam(required = false) String keyword,
+                       @RequestParam(required = false) Integer year,
+                       HttpServletResponse response) throws IOException {
+        String encoded = URLEncoder.encode("考研信息导出.xlsx", StandardCharsets.UTF_8).replace("+", "%20");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encoded);
+        response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        excelService.export(keyword, year, response.getOutputStream());
     }
 
     /** 批量导入（非法行与重复行不阻断整批，返回明细） */

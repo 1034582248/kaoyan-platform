@@ -161,6 +161,18 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_mldm ON major_
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_mldm');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 门类+院校覆盖索引：列表按门类筛选只取 DISTINCT school_id 时免回表（12 万行回表 ~560ms → 索引扫描 ~78ms）
+-- 索引 idx_enrollment_mldm_school（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_mldm_school ON major_enrollment (mldm, school_id)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_mldm_school');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 专业名称索引：支撑「专业名称模糊搜索」改写（先对去重专业名 LIKE 过滤，再 IN 回表），避免全表扫描
+-- 索引 idx_enrollment_major_name（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_major_name ON major_enrollment (major_name)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_major_name');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_admission_enrollment（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_admission_enrollment ON admission_data (enrollment_id)', 'SELECT 1')
   FROM information_schema.statistics

@@ -14,6 +14,7 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -69,17 +71,39 @@ public class EnrollmentExcelService {
         }
     }
 
-    /** 导出当前筛选条件下的全部招生记录 */
+    /** 导出单次主键区间扫描行数（按主键区间分块，避免 OFFSET 翻页与大排序） */
+    private static final int EXPORT_CHUNK = 2000;
+
+    /**
+     * 导出当前筛选条件下的全部招生记录（内存字节数组版，供测试/小批量调用）。
+     * 生产接口走 {@link #export(String, Integer, OutputStream)} 直接写响应流。
+     */
     public byte[] export(String keyword, Integer year) {
-        List<MajorEnrollment> list = enrollmentMapper.selectList(
-                new LambdaQueryWrapper<MajorEnrollment>()
-                        .eq(year != null, MajorEnrollment::getYear, year)
-                        .orderByDesc(MajorEnrollment::getYear, MajorEnrollment::getSchoolId));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        export(keyword, year, out);
+        return out.toByteArray();
+    }
+
+    /**
+     * 流式导出（全量化后可达 14 万行）：
+     * SXSSFWorkbook 滑动窗口（内存只保留最近 100 行，其余刷到临时文件）+ 主键区间分块扫描 + SQL 侧关键字过滤，
+     * 不再一次 selectList 全部行，也不在 Java 侧全量加载院校名称表做内存过滤。
+     * 输出顺序按主键升序（原实现为年度倒序，导出内容集合一致）。
+     */
+    public void export(String keyword, Integer year, OutputStream out) {
         Map<Long, String> schoolNames = new HashMap<>();
-        for (SchoolInfo s : schoolMapper.selectList(null)) {
+        for (SchoolInfo s : schoolMapper.selectList(new LambdaQueryWrapper<SchoolInfo>()
+                .select(SchoolInfo::getId, SchoolInfo::getName))) {
             schoolNames.put(s.getId(), s.getName());
         }
-        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        List<Long> kwSchoolIds = kw == null ? List.of() : schoolNames.entrySet().stream()
+                .filter(e -> e.getValue() != null && e.getValue().contains(kw))
+                .map(Map.Entry::getKey).toList();
+
+        SXSSFWorkbook wb = new SXSSFWorkbook(100);
+        wb.setCompressTempFiles(true);
+        try {
             Sheet sheet = wb.createSheet("考研信息");
             Row header = sheet.createRow(0);
             for (int i = 0; i < HEADERS.length; i++) {
@@ -87,34 +111,62 @@ public class EnrollmentExcelService {
                 sheet.setColumnWidth(i, 4800);
             }
             int r = 1;
-            for (MajorEnrollment e : list) {
-                String schoolName = schoolNames.get(e.getSchoolId());
-                if (keyword != null && !keyword.isBlank()
-                        && (schoolName == null || !schoolName.contains(keyword))
-                        && !e.getMajorCode().contains(keyword)
-                        && (e.getMajorName() == null || !e.getMajorName().contains(keyword))) {
-                    continue;
+            long maxId = enrollmentMapper.maxEnrollmentId();
+            // 按主键区间分块扫描（id > start AND id <= start+chunk，走主键范围索引、无排序）。
+            // 注意年度条件放在 Java 侧过滤：若 SQL 同时写 id 区间 + year = ?，H2 优化器会误选
+            // uk_enrollment(year, ...) 索引并对每块做十万行全表扫描 + 排序（实测 12 万行导出 120s+）。
+            for (long start = 0; start < maxId; start += EXPORT_CHUNK) {
+                long end = start + EXPORT_CHUNK;
+                LambdaQueryWrapper<MajorEnrollment> qw = new LambdaQueryWrapper<MajorEnrollment>()
+                        .select(MajorEnrollment::getId, MajorEnrollment::getYear, MajorEnrollment::getSchoolId,
+                                MajorEnrollment::getMajorCode, MajorEnrollment::getMajorName,
+                                MajorEnrollment::getInitialExam, MajorEnrollment::getRetestExam,
+                                MajorEnrollment::getRetestNote, MajorEnrollment::getPlanNum,
+                                MajorEnrollment::getTuition, MajorEnrollment::getDataSource)
+                        .gt(MajorEnrollment::getId, start)
+                        .le(MajorEnrollment::getId, end)
+                        .orderByAsc(MajorEnrollment::getId);
+                if (kw != null) {
+                    qw.and(w -> {
+                        w.like(MajorEnrollment::getMajorCode, kw).or().like(MajorEnrollment::getMajorName, kw);
+                        if (!kwSchoolIds.isEmpty()) {
+                            w.or().in(MajorEnrollment::getSchoolId, kwSchoolIds);
+                        }
+                    });
                 }
-                Row row = sheet.createRow(r++);
-                row.createCell(0).setCellValue(e.getYear());
-                row.createCell(1).setCellValue(schoolName == null ? "" : schoolName);
-                row.createCell(2).setCellValue(e.getMajorCode());
-                row.createCell(3).setCellValue(e.getMajorName());
-                row.createCell(4).setCellValue(e.getInitialExam());
-                row.createCell(5).setCellValue(e.getRetestExam() == null ? "" : e.getRetestExam());
-                row.createCell(6).setCellValue(e.getRetestNote() == null ? "" : e.getRetestNote());
-                if (e.getPlanNum() != null) {
-                    row.createCell(7).setCellValue(e.getPlanNum());
+                for (MajorEnrollment e : enrollmentMapper.selectList(qw)) {
+                    if (year != null && !year.equals(e.getYear())) {
+                        continue;
+                    }
+                    Row row = sheet.createRow(r++);
+                    String schoolName = schoolNames.get(e.getSchoolId());
+                    row.createCell(0).setCellValue(e.getYear());
+                    row.createCell(1).setCellValue(schoolName == null ? "" : schoolName);
+                    row.createCell(2).setCellValue(e.getMajorCode());
+                    row.createCell(3).setCellValue(e.getMajorName() == null ? "" : e.getMajorName());
+                    row.createCell(4).setCellValue(e.getInitialExam() == null ? "" : e.getInitialExam());
+                    row.createCell(5).setCellValue(e.getRetestExam() == null ? "" : e.getRetestExam());
+                    row.createCell(6).setCellValue(e.getRetestNote() == null ? "" : e.getRetestNote());
+                    if (e.getPlanNum() != null) {
+                        row.createCell(7).setCellValue(e.getPlanNum());
+                    }
+                    if (e.getTuition() != null) {
+                        row.createCell(8).setCellValue(e.getTuition());
+                    }
+                    row.createCell(9).setCellValue(e.getDataSource() == null ? "" : e.getDataSource());
                 }
-                if (e.getTuition() != null) {
-                    row.createCell(8).setCellValue(e.getTuition());
-                }
-                row.createCell(9).setCellValue(e.getDataSource() == null ? "" : e.getDataSource());
             }
             wb.write(out);
-            return out.toByteArray();
+            out.flush();
         } catch (IOException e) {
             throw new BizException("导出失败：" + e.getMessage());
+        } finally {
+            try {
+                wb.close();
+            } catch (IOException ignored) {
+                // 关闭失败不影响已写出的内容
+            }
+            wb.dispose();
         }
     }
 

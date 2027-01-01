@@ -22,8 +22,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
 import java.util.List;
@@ -41,7 +43,8 @@ import static org.assertj.core.api.Assertions.within;
                 + "CASE_INSENSITIVE_IDENTIFIERS=TRUE;NON_KEYWORDS=YEAR;DB_CLOSE_DELAY=-1",
         "kaoyan.jwt.secret=integration-test-secret-key-at-least-32-bytes",
         "kaoyan.security.login-max-fail=3",
-        "kaoyan.security.login-lock-minutes=10"
+        "kaoyan.security.login-lock-minutes=10",
+        "kaoyan.recommend.catalog-check-seconds=0"
 })
 @Transactional
 class KaoyanPlatformIntegrationTest {
@@ -554,6 +557,197 @@ class KaoyanPlatformIntegrationTest {
             }
             return sb.toString();
         }
+    }
+
+
+    @Test
+    @DisplayName("列表筛选：初试科目/年度/专业代码前缀经 EXISTS 子查询下推，命中行与条件一致，无命中返回 0 条")
+    void listFiltersByExamAndYearViaExists() {
+        Map<String, Object> exam = schoolService.page(1, 50, null, null, null, null, null, "408", null,
+                null, null, null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> examRows = (List<SchoolListItem>) exam.get("records");
+        assertThat(examRows).isNotEmpty();
+        for (SchoolListItem r : examRows) {
+            assertThat(r.initialExam()).contains("408");
+        }
+
+        Map<String, Object> y2026 = schoolService.page(1, 50, null, null, null, null, null, null, 2026,
+                null, null, null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> yRows = (List<SchoolListItem>) y2026.get("records");
+        assertThat(yRows).isNotEmpty();
+        for (SchoolListItem r : yRows) {
+            assertThat(r.enrollYear()).isEqualTo(2026);
+        }
+
+        // 专业代码前缀 + 年度 + 学习方式 组合条件（多个 EXISTS 参数按序绑定）
+        Map<String, Object> combo = schoolService.page(1, 50, null, null, null, null, "0854", null, 2026,
+                null, "非全日制", null, null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> comboRows = (List<SchoolListItem>) combo.get("records");
+        assertThat(comboRows).isNotEmpty();
+        for (SchoolListItem r : comboRows) {
+            assertThat(r.majorCode()).startsWith("0854");
+        }
+
+        // 无命中年份：total=0 且 records 为空（EXISTS 子查询与 count 一致，无分页空洞）
+        Map<String, Object> none = schoolService.page(1, 10, null, null, null, null, null, null, 1999,
+                null, null, null, null);
+        assertThat(((Number) none.get("total")).longValue()).isZero();
+        assertThat((List<?>) none.get("records")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("列表筛选：专业名称模糊走字典预过滤 + IN 回表，命中行/总数正确，无命中返回空页，新增名称即时可见")
+    void listFilterByMajorNameUsesNameDict() {
+        // 命中：专业名称含「计算机」
+        Map<String, Object> page = schoolService.page(1, 50, null, null, null, null, null, null, null,
+                null, null, "计算机", null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> rows = (List<SchoolListItem>) page.get("records");
+        assertThat(rows).isNotEmpty();
+        for (SchoolListItem r : rows) {
+            assertThat(r.majorName()).contains("计算机");
+        }
+        assertThat(((Number) page.get("total")).longValue()).isGreaterThanOrEqualTo(rows.size());
+
+        // 门类 + 专业名称组合：命中行名称仍须匹配条件
+        Map<String, Object> combo = schoolService.page(1, 50, null, null, null, null, null, null, null,
+                "08", null, "计算机", null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> comboRows = (List<SchoolListItem>) combo.get("records");
+        assertThat(comboRows).isNotEmpty();
+        for (SchoolListItem r : comboRows) {
+            assertThat(r.majorName()).contains("计算机");
+        }
+
+        // 无命中的专业名称：字典过滤为空直接返回空页（total=0，records 为空）
+        Map<String, Object> none = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                null, null, "不存在的专业名称XYZ", null);
+        assertThat(((Number) none.get("total")).longValue()).isZero();
+        assertThat((List<?>) none.get("records")).isEmpty();
+
+        // 目录新增专业名称（catalog-check-seconds=0：每次请求刷新字典）→ 立即可被模糊搜索命中
+        MajorEnrollment e = new MajorEnrollment();
+        e.setYear(2030);
+        e.setSchoolId(1L);
+        e.setMajorCode("T8DICT01");
+        e.setMajorName("字典刷新验证专业");
+        e.setInitialExam("测试科目");
+        e.setRetestNote("官方未公布");
+        e.setDataSource("字典测试");
+        e.setDwzymc("");
+        e.setXxfs("全日制");
+        e.setMldm("08");
+        e.setMlmc("工学");
+        majorEnrollmentMapper.insert(e);
+        Map<String, Object> fresh = schoolService.page(1, 10, null, null, null, null, null, null, null,
+                null, null, "字典刷新验证", null);
+        @SuppressWarnings("unchecked")
+        List<SchoolListItem> freshRows = (List<SchoolListItem>) fresh.get("records");
+        assertThat(freshRows).hasSize(1);
+        assertThat(freshRows.get(0).majorName()).isEqualTo("字典刷新验证专业");
+    }
+
+    @Test
+    @DisplayName("Excel 导出：流式分页跨批（>500 行）与关键字过滤（专业名/院校名/无匹配）正确")
+    void excelExportStreamsAcrossPages() throws Exception {
+        for (int i = 1; i <= 520; i++) {
+            MajorEnrollment e = new MajorEnrollment();
+            e.setYear(2030);
+            e.setSchoolId(1L);
+            e.setMajorCode(String.format("T9%04d", i));
+            e.setMajorName("导出测试专业" + i);
+            e.setInitialExam("测试科目");
+            e.setRetestNote("官方未公布");
+            e.setDataSource("导出测试");
+            e.setDwzymc("");
+            e.setXxfs("全日制");
+            e.setMldm("08");
+            e.setMlmc("工学");
+            majorEnrollmentMapper.insert(e);
+        }
+
+        // 520 行跨过 500 行的单批边界：应导出 520 数据行 + 表头
+        byte[] all = enrollmentExcelService.export("导出测试专业", 2030);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(all))) {
+            Sheet sheet = wb.getSheetAt(0);
+            assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("招生年度");
+            assertThat(sheet.getLastRowNum()).isEqualTo(520);
+            assertThat(sheet.getRow(520).getCell(2).getStringCellValue()).startsWith("T9");
+            assertThat(sheet.getRow(520).getCell(1).getStringCellValue()).isEqualTo("北京科技大学");
+            assertThat(sheet.getRow(520).getCell(3).getStringCellValue()).startsWith("导出测试专业");
+        }
+
+        // 院校名关键字：结果全部为该校
+        byte[] bySchool = enrollmentExcelService.export("华中师范", null);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(bySchool))) {
+            Sheet sheet = wb.getSheetAt(0);
+            assertThat(sheet.getLastRowNum()).isGreaterThan(0);
+            for (int i = 1; i <= sheet.getLastRowNum(); i++) {
+                assertThat(sheet.getRow(i).getCell(1).getStringCellValue()).contains("华中师范");
+            }
+        }
+
+        // 无匹配：仅表头
+        byte[] none = enrollmentExcelService.export("绝对不存在的关键词xyz", null);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(none))) {
+            assertThat(wb.getSheetAt(0).getLastRowNum()).isZero();
+        }
+    }
+
+    @Test
+    @DisplayName("推荐缓存：按门类+分数段分桶、桶内精确命中；目录年度变化时整体失效并重建")
+    void recommendCacheBucketsAndCatalogInvalidation() {
+        Long userId = registerUser("cache_user", "cache12345");
+        saveIntent(userId); // 081200 / 320 分 → 桶 (08, 320)
+        Map<String, Object> before = recommendService.cacheStats();
+
+        List<RecommendItem> first = recommendService.recommend(userId, null);
+        Map<String, Object> afterFirst = recommendService.cacheStats();
+        assertThat(afterFirst.get("catalogYear")).isEqualTo(2026);
+        assertThat((Long) afterFirst.get("misses")).isGreaterThan((Long) before.get("misses"));
+        assertThat((Integer) afterFirst.get("buckets")).isGreaterThanOrEqualTo(1);
+
+        // 同用户同意向再次请求：命中缓存（返回同一实例，不再走计算）
+        List<RecommendItem> second = recommendService.recommend(userId, null);
+        Map<String, Object> afterSecond = recommendService.cacheStats();
+        assertThat(second).isSameAs(first);
+        assertThat((Long) afterSecond.get("hits")).isEqualTo((Long) afterFirst.get("hits") + 1);
+        assertThat((Long) afterSecond.get("misses")).isEqualTo((Long) afterFirst.get("misses"));
+
+        // 模拟次年目录发布：插入 2027 年招生行 → MAX(year) 变化 → 全部分桶失效后重建
+        MajorEnrollment next = new MajorEnrollment();
+        next.setYear(2027);
+        next.setSchoolId(1L);
+        next.setMajorCode("081200");
+        next.setMajorName("计算机科学与技术");
+        next.setInitialExam("408 计算机学科专业基础");
+        next.setRetestNote("官方未公布");
+        next.setDataSource("年度切换测试");
+        next.setDwzymc("");
+        next.setXxfs("全日制");
+        next.setMldm("08");
+        next.setMlmc("工学");
+        majorEnrollmentMapper.insert(next);
+
+        List<RecommendItem> third = recommendService.recommend(userId, null);
+        Map<String, Object> afterThird = recommendService.cacheStats();
+        assertThat(afterThird.get("catalogYear")).isEqualTo(2027);
+        assertThat(third).isNotSameAs(first);
+        assertThat((Long) afterThird.get("misses")).isEqualTo((Long) afterSecond.get("misses") + 1);
+        assertThat(afterThird.get("buckets")).isEqualTo(1);
+        assertThat(afterThird.get("entries")).isEqualTo(1);
+
+        // 同一用户不同分数段（360 → 桶 (08,360)）：落到新桶，不覆盖 320 分的结果
+        List<RecommendItem> high = recommendService.recommend(userId, 360);
+        Map<String, Object> afterHigh = recommendService.cacheStats();
+        assertThat(high).isNotSameAs(third);
+        assertThat(afterHigh.get("buckets")).isEqualTo(2);
+        assertThat(afterHigh.get("entries")).isEqualTo(2);
+        // 原 320 分桶条目仍可命中
+        assertThat(recommendService.recommend(userId, null)).isSameAs(third);
     }
 
     private Long registerUser(String username, String password) {

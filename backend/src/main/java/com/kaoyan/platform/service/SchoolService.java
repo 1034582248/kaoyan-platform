@@ -17,7 +17,6 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +27,7 @@ import java.util.stream.Collectors;
  * 院校信息展示与筛选。
  * 分页与过滤全部下推到 SQL：先按招生条件筛出院校 ID，再对 school_info 分页，
  * 最后只加载当前页院校的招生记录、录取数据与收藏状态（避免全表扫描与 N+1 查询）。
+ * 专业名称模糊搜索走「专业名称字典内存预过滤 + SQL IN 回表」，不对全量招生行做 LIKE。
  */
 @Service
 @RequiredArgsConstructor
@@ -38,6 +38,13 @@ public class SchoolService {
     private final AdmissionDataMapper admissionMapper;
     private final BehaviorService behaviorService;
     private final RecommendProperties props;
+
+    /**
+     * 专业名称字典（去重专业名列表，按目录校验间隔刷新）：把列表「专业名称模糊搜索」从
+     * 对全量招生行做 LIKE 的全表扫描，改为「内存字典预过滤 + SQL IN 回表」，耗时与总行数无关。
+     */
+    private volatile List<String> majorNameDict = List.of();
+    private volatile long majorNameDictLoadedAt;
 
     /**
      * 院校分页筛选。
@@ -51,6 +58,16 @@ public class SchoolService {
         boolean hasEnrollmentFilter = notBlank(majorCode) || notBlank(initialExam) || year != null
                 || notBlank(mldm) || notBlank(xxfs) || notBlank(majorName);
 
+        // 专业名称模糊匹配：先用内存字典（去重专业名）过滤出命中名称，SQL 侧以 IN 回表（非空保证）。
+        // 无任何名称命中时直接返回空页，不下发任何全表扫描查询。
+        List<String> majorNames = null;
+        if (notBlank(majorName)) {
+            majorNames = majorNamesMatching(majorName);
+            if (majorNames.isEmpty()) {
+                return emptyPage(pageNo, pageSize);
+            }
+        }
+
         LambdaQueryWrapper<SchoolInfo> sqw = new LambdaQueryWrapper<SchoolInfo>()
                 .like(notBlank(keyword), SchoolInfo::getName, keyword)
                 .eq(notBlank(province), SchoolInfo::getProvince, province)
@@ -63,9 +80,10 @@ public class SchoolService {
         }
 
         if (hasEnrollmentFilter) {
-            List<Long> schoolIds = enrollmentMapper.selectList(
-                            enrollmentFilter(majorCode, initialExam, year, mldm, xxfs, majorName))
-                    .stream().map(MajorEnrollment::getSchoolId).distinct().toList();
+            // 招生条件在 SQL 侧先取命中院校 ID（DISTINCT 投影，最多院校数行，不把全量专业行拉进内存），
+            // 再对 school_info 分页（同条件在 count 与数据查询中复用同一份 ID 集合）。
+            List<Long> schoolIds = enrollmentMapper.selectSchoolIdsByEnrollment(
+                    majorCode, initialExam, year, mldm, xxfs, majorNames);
             if (schoolIds.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
             }
@@ -78,15 +96,11 @@ public class SchoolService {
             return pageResult(page, List.of());
         }
 
-        // 只加载当前页院校的招生记录（沿用同一套招生条件，保证展示的一定是命中的专业）
+        // 当前页院校（最多 50 所）在 SQL 侧用窗口函数各取一条展示行 + 命中专业数，不再加载每校全部专业行到 Java 挑选
         List<Long> pageSchoolIds = schools.stream().map(SchoolInfo::getId).toList();
-        List<MajorEnrollment> enrollments = enrollmentMapper.selectList(
-                enrollmentFilter(majorCode, initialExam, year, mldm, xxfs, majorName)
-                        .in(MajorEnrollment::getSchoolId, pageSchoolIds));
-        Map<Long, MajorEnrollment> picked = pickEnrollment(enrollments, majorCode);
-        Map<Long, Set<String>> majorCodesBySchool = enrollments.stream()
-                .collect(Collectors.groupingBy(MajorEnrollment::getSchoolId,
-                        Collectors.mapping(MajorEnrollment::getMajorCode, Collectors.toSet())));
+        Map<Long, MajorEnrollment> picked = enrollmentMapper.pickForSchools(
+                        pageSchoolIds, majorCode, initialExam, year, mldm, xxfs, majorNames)
+                .stream().collect(Collectors.toMap(MajorEnrollment::getSchoolId, e -> e));
 
         List<Long> enrollmentIds = picked.values().stream().map(MajorEnrollment::getId).toList();
         Map<Long, List<AdmissionData>> admissionMap = loadAdmissions(enrollmentIds);
@@ -95,7 +109,7 @@ public class SchoolService {
         List<SchoolListItem> items = new ArrayList<>();
         for (SchoolInfo s : schools) {
             MajorEnrollment e = picked.get(s.getId());
-            int majorCount = majorCodesBySchool.getOrDefault(s.getId(), Set.of()).size();
+            int majorCount = e == null || e.getMajorCount() == null ? 0 : e.getMajorCount();
             if (e == null) {
                 // 仅有院校基础信息、尚无招生专业记录时仍展示院校本身，招生字段留空，
                 // 保证 total 与 records 条数一致（不产生分页空洞）。
@@ -163,45 +177,6 @@ public class SchoolService {
         return vo;
     }
 
-    /** 招生条件（SQL 侧过滤）：专业代码前缀 / 初试科目 / 年度 / 门类 / 学习方式 / 专业名称模糊 */
-    private LambdaQueryWrapper<MajorEnrollment> enrollmentFilter(String majorCode, String initialExam, Integer year,
-                                                                 String mldm, String xxfs, String majorName) {
-        return new LambdaQueryWrapper<MajorEnrollment>()
-                .likeRight(notBlank(majorCode), MajorEnrollment::getMajorCode, majorCode)
-                .like(notBlank(initialExam), MajorEnrollment::getInitialExam, initialExam)
-                .eq(year != null, MajorEnrollment::getYear, year)
-                .eq(notBlank(mldm), MajorEnrollment::getMldm, mldm)
-                .eq(notBlank(xxfs), MajorEnrollment::getXxfs, xxfs)
-                .like(notBlank(majorName), MajorEnrollment::getMajorName, majorName);
-    }
-
-    /**
-     * 每所院校选一条展示用的招生记录：
-     * 优先"专业代码完全命中筛选条件"的记录，其次按年度倒序、专业代码升序。
-     */
-    private Map<Long, MajorEnrollment> pickEnrollment(List<MajorEnrollment> enrollments, String majorCode) {
-        Map<Long, MajorEnrollment> picked = new HashMap<>();
-        for (MajorEnrollment e : enrollments) {
-            MajorEnrollment exist = picked.get(e.getSchoolId());
-            if (exist == null || better(e, exist, majorCode)) {
-                picked.put(e.getSchoolId(), e);
-            }
-        }
-        return picked;
-    }
-
-    private boolean better(MajorEnrollment candidate, MajorEnrollment current, String majorCode) {
-        boolean candExact = notBlank(majorCode) && majorCode.equals(candidate.getMajorCode());
-        boolean currExact = notBlank(majorCode) && majorCode.equals(current.getMajorCode());
-        if (candExact != currExact) {
-            return candExact;
-        }
-        if (!candidate.getYear().equals(current.getYear())) {
-            return candidate.getYear() > current.getYear();
-        }
-        return candidate.getMajorCode().compareTo(current.getMajorCode()) < 0;
-    }
-
     private Map<Long, List<AdmissionData>> loadAdmissions(List<Long> enrollmentIds) {
         if (enrollmentIds.isEmpty()) {
             return Map.of();
@@ -237,6 +212,31 @@ public class SchoolService {
         return s != null && !s.isBlank();
     }
 
+    /**
+     * 按关键词在专业名称字典中做包含匹配（等价于原 SQL 的 major_name LIKE '%kw%'，作用在去重名称集合上）。
+     * 字典按配置的目录校验间隔（kaoyan.recommend.catalog-check-seconds）刷新；<=0 时每次重新加载。
+     */
+    private List<String> majorNamesMatching(String keyword) {
+        List<String> dict = majorNameDict;
+        long ttl = Math.max(0, props.getCatalogCheckSeconds()) * 1000L;
+        if (dict.isEmpty() || System.currentTimeMillis() - majorNameDictLoadedAt >= ttl) {
+            synchronized (this) {
+                if (majorNameDict.isEmpty() || System.currentTimeMillis() - majorNameDictLoadedAt >= ttl) {
+                    majorNameDict = List.copyOf(enrollmentMapper.distinctMajorNames());
+                    majorNameDictLoadedAt = System.currentTimeMillis();
+                }
+                dict = majorNameDict;
+            }
+        }
+        List<String> matched = new ArrayList<>();
+        for (String name : dict) {
+            if (name != null && name.contains(keyword)) {
+                matched.add(name);
+            }
+        }
+        return matched;
+    }
+
     private Map<String, Object> pageResult(Page<SchoolInfo> page, List<SchoolListItem> items) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("total", page.getTotal());
@@ -254,4 +254,5 @@ public class SchoolService {
         result.put("records", List.of());
         return result;
     }
+
 }

@@ -36,6 +36,21 @@ public class RecommendProperties {
     /** 推荐结果缓存秒数 */
     private long cacheSeconds = 300;
 
+    /** 缓存分桶的分数段（分）：如 10 表示 320 与 327 落入同一分数段桶（桶内仍按精确分值命中） */
+    private int cacheScoreBand = 10;
+
+    /** 单个分桶内最多缓存的条目数（超出先清过期、再淘汰最早到期的条目） */
+    private int cacheMaxPerBucket = 200;
+
+    /** 分桶总数上限（超出先清空桶、再淘汰最久未访问的桶） */
+    private int cacheMaxBuckets = 200;
+
+    /**
+     * 目录年度（MAX(year)）校验间隔秒数：<=0 表示每次推荐都校验；变化时清空全部分桶。
+     * 同时用作院校列表「专业名称字典」的刷新间隔（专业名称模糊搜索的字典缓存）。
+     */
+    private long catalogCheckSeconds = 60;
+
     /** 每用户保留的推荐记录条数（超出部分清理） */
     private int recordKeep = 200;
 

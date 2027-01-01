@@ -152,6 +152,10 @@ CREATE INDEX IF NOT EXISTS idx_enrollment_school ON major_enrollment (school_id)
 CREATE INDEX IF NOT EXISTS idx_enrollment_school_year ON major_enrollment (school_id, year);
 CREATE INDEX IF NOT EXISTS idx_enrollment_major ON major_enrollment (major_code);
 CREATE INDEX IF NOT EXISTS idx_enrollment_mldm ON major_enrollment (mldm);
+-- 门类+院校覆盖索引：列表按门类筛选只取 DISTINCT school_id 时免回表（12 万行回表 ~560ms → 索引扫描 ~78ms）
+CREATE INDEX IF NOT EXISTS idx_enrollment_mldm_school ON major_enrollment (mldm, school_id);
+-- 专业名称索引：支撑「专业名称模糊搜索」改写（先对去重专业名 LIKE 过滤，再 IN 回表），避免全表扫描
+CREATE INDEX IF NOT EXISTS idx_enrollment_major_name ON major_enrollment (major_name);
 CREATE INDEX IF NOT EXISTS idx_admission_enrollment ON admission_data (enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_behavior_user_type ON user_behavior (user_id, behavior_type);
 CREATE INDEX IF NOT EXISTS idx_behavior_school ON user_behavior (school_id);

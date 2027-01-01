@@ -16,6 +16,7 @@ import com.kaoyan.platform.mapper.RecommendRecordMapper;
 import com.kaoyan.platform.mapper.SchoolInfoMapper;
 import com.kaoyan.platform.mapper.UserBehaviorMapper;
 import com.kaoyan.platform.mapper.UserIntentMapper;
+import com.kaoyan.platform.recommend.RecommendCache;
 import com.kaoyan.platform.recommend.RecommendEngine;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -34,7 +35,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -49,8 +49,8 @@ import java.util.stream.Collectors;
  * 召回（内容过滤：专业代码前缀 + 最新年度）→ 排序（AHP-熵权法组合赋权 + TOPSIS 贴近度）
  * → 融合（基于收藏行为的 ItemCF 协同过滤）→ 可解释输出（推荐依据逐条给出）。
  *
- * <p>工程保障：结果缓存（按意向指纹 + 收藏指纹失效）、计算超时降级为热门榜单、
- * 推荐记录按用户保留最近 N 条。</p>
+ * <p>工程保障：分桶结果缓存（门类+分数段分桶、桶内精确指纹命中、目录年度变化整体失效）、
+ * 计算超时降级为热门榜单、推荐记录按用户保留最近 N 条。</p>
  */
 @Slf4j
 @Service
@@ -69,8 +69,15 @@ public class RecommendService {
     private final RecommendRecordMapper recommendMapper;
     private final RecommendProperties props;
 
-    /** 推荐结果缓存：key = userId|意向指纹|收藏指纹 */
-    private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    /**
+     * 推荐结果分桶缓存：外桶 = 门类 + 分数段，桶内 key = userId|意向指纹|收藏指纹（精确命中）。
+     * 目录年度（major_enrollment.MAX(year)）变化时整体失效。
+     */
+    private RecommendCache cache;
+
+    /** 缓存当前对应的目录年度与其最近一次校验时间 */
+    private volatile Integer catalogYear;
+    private volatile long catalogCheckedAt;
 
     /**
      * 推荐计算线程池：有界线程 + 有界队列 + AbortPolicy。
@@ -95,7 +102,9 @@ public class RecommendService {
                 },
                 new ThreadPoolExecutor.AbortPolicy());
         executor.allowCoreThreadTimeOut(true);
-        log.info("推荐计算线程池已就绪：线程数 {}，排队上限 {}", threads, queueSize);
+        cache = new RecommendCache(props.getCacheMaxPerBucket(), props.getCacheMaxBuckets());
+        log.info("推荐计算线程池已就绪：线程数 {}，排队上限 {}；分桶缓存：分数段 {} 分 / 单桶上限 {} / 桶数上限 {}",
+                threads, queueSize, props.getCacheScoreBand(), props.getCacheMaxPerBucket(), props.getCacheMaxBuckets());
     }
 
     @PreDestroy
@@ -124,10 +133,14 @@ public class RecommendService {
         }
         final UserIntent effectiveIntent = intent;
         Set<Long> myFavs = myFavorites(userId);
+        ensureCatalogFresh();
+        RecommendCache.BucketKey bucketKey = new RecommendCache.BucketKey(
+                RecommendCache.gateOf(effectiveIntent.getMajorCode()),
+                RecommendCache.scoreBandOf(effectiveIntent.getPredictScore(), props.getCacheScoreBand()));
         String key = cacheKey(userId, effectiveIntent, myFavs);
-        CacheEntry hit = cache.get(key);
-        if (hit != null && !hit.expired()) {
-            return hit.items;
+        List<RecommendItem> hit = cache.get(bucketKey, key);
+        if (hit != null) {
+            return hit;
         }
 
         List<RecommendItem> items;
@@ -160,8 +173,48 @@ public class RecommendService {
                     executor.getActiveCount(), executor.getQueue().size(), userId);
             items = hotFallback();
         }
-        cache.put(key, new CacheEntry(items, System.currentTimeMillis() + props.getCacheSeconds() * 1000));
+        cache.put(bucketKey, key, items, props.getCacheSeconds() * 1000);
         return items;
+    }
+
+    /**
+     * 目录年度校验：缓存结果依赖当年度专业目录与分数线数据，MAX(year) 变化即把全部分桶整体失效
+     * （全量化后每年 9~10 月目录发布、次年 3 月分数线公布都会触发）。按 catalogCheckSeconds 节流，<=0 每次校验。
+     */
+    private void ensureCatalogFresh() {
+        long now = System.currentTimeMillis();
+        Integer cached = catalogYear;
+        if (cached != null && props.getCatalogCheckSeconds() > 0
+                && now - catalogCheckedAt < props.getCatalogCheckSeconds() * 1000L) {
+            return;
+        }
+        Integer latest = enrollmentMapper.latestCatalogYear();
+        catalogCheckedAt = now;
+        if (cached == null) {
+            catalogYear = latest;
+        } else if (!cached.equals(latest)) {
+            RecommendCache.Stats before = cache.stats();
+            catalogYear = latest;
+            cache.clear();
+            log.info("目录年度由 {} 变为 {}，推荐缓存已整体失效（清理前 {} 桶 / {} 条）",
+                    cached, latest, before.buckets(), before.entries());
+        }
+    }
+
+    /** 缓存运行指标（管理端巡检用）：桶数、条目数、命中/未命中/淘汰计数、当前目录年度 */
+    public Map<String, Object> cacheStats() {
+        RecommendCache.Stats s = cache == null ? new RecommendCache.Stats(0, 0, 0, 0, 0) : cache.stats();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("buckets", s.buckets());
+        m.put("entries", s.entries());
+        m.put("hits", s.hits());
+        m.put("misses", s.misses());
+        m.put("evictions", s.evictions());
+        m.put("maxPerBucket", props.getCacheMaxPerBucket());
+        m.put("maxBuckets", props.getCacheMaxBuckets());
+        m.put("scoreBand", props.getCacheScoreBand());
+        m.put("catalogYear", catalogYear);
+        return m;
     }
 
     /** 推荐历史（按时间倒序，同一批次聚合展示） */
@@ -801,9 +854,4 @@ public class RecommendService {
         }
     }
 
-    private record CacheEntry(List<RecommendItem> items, long expireAt) {
-        boolean expired() {
-            return System.currentTimeMillis() > expireAt;
-        }
-    }
 }
