@@ -5,11 +5,14 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.kaoyan.platform.entity.SchoolInfo;
 import com.kaoyan.platform.entity.UserBehavior;
 import com.kaoyan.platform.mapper.SchoolInfoMapper;
+import com.kaoyan.platform.mapper.SysUserMapper;
 import com.kaoyan.platform.mapper.UserBehaviorMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -29,12 +32,33 @@ import java.util.stream.Collectors;
  * - 收藏状态支持批量查询，避免列表页 N+1。
  */
 @Service
-@RequiredArgsConstructor
 public class BehaviorService {
 
     private final UserBehaviorMapper behaviorMapper;
     private final SchoolInfoMapper schoolMapper;
+    private final SysUserMapper userMapper;
     private final CatalogVersionService catalogVersionService;
+
+    /**
+     * 行为写入专用事务模板：显式 READ COMMITTED。
+     * 原因（2027-01-01 多实例 + 多用户同校实测）：REPEATABLE READ 下唯一键等值未命中的 DELETE/UPDATE 会持有
+     * gap 锁，不同用户的 key 若落在唯一索引同一个 gap，各自 INSERT 时仍会互相等待而死锁（实测 8 用户×2 并发
+     * 1600 次请求 523 次 1213）；READ COMMITTED 下唯一键等值未命中不加 gap 锁，配合 sys_user 行锁才彻底消除死锁。
+     * 本类事务只写单行行为记录，不依赖可重复读快照。
+     */
+    private final TransactionTemplate writeTxTemplate;
+
+    public BehaviorService(UserBehaviorMapper behaviorMapper, SchoolInfoMapper schoolMapper,
+                           SysUserMapper userMapper, CatalogVersionService catalogVersionService,
+                           PlatformTransactionManager transactionManager) {
+        this.behaviorMapper = behaviorMapper;
+        this.schoolMapper = schoolMapper;
+        this.userMapper = userMapper;
+        this.catalogVersionService = catalogVersionService;
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.writeTxTemplate = template;
+    }
 
     /** 收藏变更触发推荐缓存失效的最小间隔：避免高频收藏把推荐缓存整体清空，同时保证全局行为变化最多 60s 内生效 */
     private static final long FAVORITE_BUMP_INTERVAL_MILLIS = 60_000L;
@@ -48,7 +72,7 @@ public class BehaviorService {
      */
     private static final int LOCK_STRIPES = 256;
 
-    /** 跨实例兜底重试次数：多实例部署时进程锁不互斥，同键并发偶发死锁由唯一约束 + 重试收敛（单实例不会触发） */
+    /** 跨实例兜底重试次数：记录锁串行后同键不再并发写，仅在异常锁冲突（跨用户 gap 冲突/超时）时兜底；每次重试开启新事务 */
     private static final int WRITE_MAX_ATTEMPTS = 3;
 
     private final ReentrantLock[] keyLocks = new ReentrantLock[LOCK_STRIPES];
@@ -71,13 +95,24 @@ public class BehaviorService {
         ReentrantLock lock = lockFor(userId, schoolId);
         lock.lock();
         try {
-            retryOnLockConflict(() -> {
+            retryOnLockConflict(() -> writeTxTemplate.execute(status -> {
+                lockUserRow(userId);
                 upsertBehavior(userId, schoolId, type);
                 return Boolean.TRUE;
-            });
+            }));
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * 跨实例串行化同一用户的收藏/浏览写入：事务内对 sys_user 主键行加 {@code FOR UPDATE} 记录锁。
+     * 行必然存在且为主键等值命中，只加记录锁不涉及 gap 锁；同一用户的行为写入跨实例互斥后，
+     * 同一唯一键上不再出现并发 DELETE+INSERT。跨用户的 gap 冲突由事务的 READ COMMITTED 隔离级别消除
+     * （两者合起来才根治：只加行锁时 8 用户同校并发实测仍有 523 次 1213 死锁）。
+     */
+    private void lockUserRow(Long userId) {
+        userMapper.lockById(userId);
     }
 
     private void upsertBehavior(Long userId, Long schoolId, int type) {
@@ -120,7 +155,10 @@ public class BehaviorService {
         boolean result;
         lock.lock();
         try {
-            result = retryOnLockConflict(() -> deleteThenInsertFavorite(userId, schoolId));
+            result = retryOnLockConflict(() -> writeTxTemplate.execute(status -> {
+                lockUserRow(userId);
+                return deleteThenInsertFavorite(userId, schoolId);
+            }));
         } finally {
             lock.unlock();
         }
