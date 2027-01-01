@@ -42,16 +42,24 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
     List<String> distinctMajorNames();
 
     /**
+     * 初试科目字典：去重后的全部初试科目文本（值域为科目种数）。列表「初试科目包含」先在应用侧过滤命中科目，
+     * 再以 {@code initial_exam IN (...)} 走 idx_enrollment_initial_exam 回表，替代无索引的 LIKE '%408%' 全表扫描。
+     */
+    @Select("SELECT DISTINCT initial_exam FROM major_enrollment WHERE initial_exam IS NOT NULL AND initial_exam <> ''")
+    List<String> distinctInitialExams();
+
+    /**
      * 列表筛选（专业名称/初试科目/学习方式等选择性条件路径）：按招生条件取命中院校 ID
      * （SQL 侧 DISTINCT 投影，最多返回院校数行）。只把 school_id 一列取回内存，
      * 不再把命中的全量专业行 selectList 进内存。
      *
      * <p>majorNames 为应用侧用专业名称字典模糊匹配出的命中名称集合（调用方已保证非空），
-     * SQL 用 IN 走 idx_enrollment_major_name 回表，取代对全量行做 LIKE 的全表扫描：实测 12 万行下 300~700ms → 1~30ms。</p>
+     * SQL 用 IN 走 idx_enrollment_major_name 回表，取代对全量行做 LIKE 的全表扫描：实测 12 万行下 300~700ms → 1~30ms；
+     * examNames 同理（初试科目字典过滤后的命中科目文本集合，走 idx_enrollment_initial_exam 回表）。</p>
      *
-     * <p>门类条件写成 {@code COALESCE(e.mldm, '') = #{mldm}}（语义与 {@code e.mldm = #{mldm}} 等价，NULL 仍不命中）：
-     * 防止优化器在「门类 + 另一条件」时误选 (mldm, school_id) 索引扫描整个门类（12 万行中 08 门类占绝大多数，
-     * 实测 400~500ms），裹一层表达式后由专业名称/专业代码索引驱动，降到 1~30ms。</p>
+     * <p>门类条件保持标准写法 {@code e.mldm = #{mldm}}（审查 P2-5：不再用 COALESCE(e.mldm,'') 包裹列——
+     * 那是 H2 优化器专用补丁，会阻断 MySQL 对 (mldm, school_id) 索引的使用）。H2 下若出现 (mldm, school_id)
+     * 索引误选，通过「先 DISTINCT school_id 再 IN 分页」路径选择与派生表结构规避，而不是改写列表达式。</p>
      */
     @Select("""
             <script>
@@ -61,14 +69,15 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
               <if test="majorCode != null and majorCode != ''">
                 AND e.major_code LIKE CONCAT(#{majorCode}, '%')
               </if>
-              <if test="initialExam != null and initialExam != ''">
-                AND e.initial_exam LIKE CONCAT('%', CONCAT(#{initialExam}, '%'))
+              <if test="examNames != null and examNames.size() > 0">
+                AND e.initial_exam IN
+                <foreach collection="examNames" item="en" open="(" separator="," close=")">#{en}</foreach>
               </if>
               <if test="year != null">
                 AND e.year = #{year}
               </if>
               <if test="mldm != null and mldm != ''">
-                AND COALESCE(e.mldm, '') = #{mldm}
+                AND e.mldm = #{mldm}
               </if>
               <if test="xxfs != null and xxfs != ''">
                 AND e.xxfs = #{xxfs}
@@ -81,7 +90,7 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
             </script>
             """)
     List<Long> selectSchoolIdsByEnrollment(@Param("majorCode") String majorCode,
-                                           @Param("initialExam") String initialExam,
+                                           @Param("examNames") List<String> examNames,
                                            @Param("year") Integer year,
                                            @Param("mldm") String mldm,
                                            @Param("xxfs") String xxfs,
@@ -93,8 +102,8 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
      * 每页最多返回 pageSize 行，不再把每校全部专业行取回 Java 做挑选与分组统计。
      *
      * <p>入参已限定为当前页最多 50 所院校，最优执行方式是按 school_id IN 逐校取行（约 3ms）。
-     * 门类条件同样写成 {@code COALESCE(e.mldm, '') = #{mldm}}，避免优化器改走 (mldm, school_id) 索引
-     * 扫完整个门类再筛 50 所学校（12 万行 40~60ms → 2~4ms）。</p>
+     * 门类条件使用标准写法 {@code e.mldm = #{mldm}}（审查 P2-5：去掉 H2 专用的 COALESCE 包裹），
+     * 由执行计划选用 school_id 索引驱动；MySQL 侧可正常使用 (mldm, school_id) 复合索引。</p>
      */
     @Select("""
             <script>
@@ -116,14 +125,15 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
                 <if test="majorCode != null and majorCode != ''">
                   AND e.major_code LIKE CONCAT(#{majorCode}, '%')
                 </if>
-                <if test="initialExam != null and initialExam != ''">
-                  AND e.initial_exam LIKE CONCAT('%', CONCAT(#{initialExam}, '%'))
+                <if test="examNames != null and examNames.size() > 0">
+                  AND e.initial_exam IN
+                  <foreach collection="examNames" item="en" open="(" separator="," close=")">#{en}</foreach>
                 </if>
                 <if test="year != null">
                   AND e.year = #{year}
                 </if>
                 <if test="mldm != null and mldm != ''">
-                  AND COALESCE(e.mldm, '') = #{mldm}
+                  AND e.mldm = #{mldm}
                 </if>
                 <if test="xxfs != null and xxfs != ''">
                   AND e.xxfs = #{xxfs}
@@ -138,7 +148,7 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
             """)
     List<MajorEnrollment> pickForSchools(@Param("schoolIds") List<Long> schoolIds,
                                          @Param("majorCode") String majorCode,
-                                         @Param("initialExam") String initialExam,
+                                         @Param("examNames") List<String> examNames,
                                          @Param("year") Integer year,
                                          @Param("mldm") String mldm,
                                          @Param("xxfs") String xxfs,
@@ -149,58 +159,114 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
     long maxEnrollmentId();
 
     /**
-     * 推荐召回：按专业代码前缀在 SQL 侧过滤，同校同专业只保留最新年度一行（同年份优先全日制、id 小者），
-     * 最多返回 limit 行。全量目录（约 14 万专业行）下避免全表加载进内存。
+     * 推荐召回（按专业代码前缀）：<b>每所院校只取最匹配的一行</b>——专业代码与意向代码完全一致优先，
+     * 其次当前目录年度优先、年度倒序、全日制优先、专业代码升序、id 升序。
      *
-     * @param prefix 专业代码前缀（如 0812），空串表示不限定
-     * @param limit  返回上限
+     * <p>审查 P2-1：旧实现「同校同专业取最新后 ORDER BY year DESC, school_id ASC LIMIT 500」在 14 万行下
+     * 500 条全落在 school_id 最小的几十所学校，其余 900 多所永不进入候选。改为按 school_id 分区取 Top-1 后，
+     * 候选行数上界 = 院校总数（约 1000），{@code recall-limit} 默认 1000 可覆盖全部院校；若院校数超过上限，
+     * 以 MOD(school_id × 2654435761 + 97, 10007)（黄金比例乘数）哈希顺序截断（而非按 school_id 顺序），
+     * 保证截断在各院校间近似均匀，不再系统性偏向低 id 学校。</p>
+     * <p>审查 P2-4：年度排序把「当前目录年度优先」放在最前，避免引用过期年度目录；全日制优先保留，
+     * 仅有非全日制目录的院校仍会召回其非全日制行（不再像旧 dedup 那样一律丢弃非全日制）。</p>
      */
     @Select("""
-            SELECT id, year, school_id, major_code, major_name, initial_exam, retest_exam, retest_note,
-                   plan_num, tuition, dwzymc, xxfs, mldm, mlmc, yjxkdm, yjxkmc, data_source
+            SELECT t.id, t.year, t.school_id, t.major_code, t.major_name, t.initial_exam, t.retest_exam, t.retest_note,
+                   t.plan_num, t.tuition, t.dwzymc, t.xxfs, t.mldm, t.mlmc, t.yjxkdm, t.yjxkmc, t.data_source
             FROM (
                 SELECT e.*,
                        ROW_NUMBER() OVER (
-                           PARTITION BY e.school_id, e.major_code
-                           ORDER BY e.year DESC,
+                           PARTITION BY e.school_id
+                           ORDER BY CASE WHEN e.major_code = #{majorCode} THEN 0 ELSE 1 END,
+                                    CASE WHEN e.year = #{latestYear} THEN 0 ELSE 1 END,
+                                    e.year DESC,
                                     CASE WHEN e.xxfs = '全日制' THEN 0 ELSE 1 END,
-                                    e.id ASC
+                                    e.major_code ASC, e.id ASC
                        ) AS rn
                 FROM major_enrollment e
                 WHERE e.major_code LIKE CONCAT(#{prefix}, '%')
             ) t
             WHERE t.rn = 1
-            ORDER BY t.year DESC, t.school_id ASC, t.id ASC
+            ORDER BY MOD(t.school_id * 2654435761 + 97, 10007) ASC, t.school_id ASC
             LIMIT #{limit}
             """)
-    List<MajorEnrollment> recallLatest(@Param("prefix") String prefix, @Param("limit") int limit);
+    List<MajorEnrollment> recallByPrefix(@Param("prefix") String prefix,
+                                          @Param("majorCode") String majorCode,
+                                          @Param("latestYear") Integer latestYear,
+                                          @Param("limit") int limit);
 
     /**
-     * 降级热门榜单召回：同校同专业取最新年度一行，按历年平均报考人数降序返回（无报考数据的排后），
-     * 最多返回 limit 行。不再无条件全表加载。
+     * 推荐召回（门类回退）：专业类前缀无任何命中时按学科门类（mldm）放宽召回，同样每所院校只取一行
+     * （当前目录年度优先、年度倒序、全日制优先），候选规模上界 = 门类下院校数，不再对整门类开窗后按 id 截断。
      */
     @Select("""
-            SELECT id, year, school_id, major_code, major_name, initial_exam, retest_exam, retest_note,
-                   plan_num, tuition, dwzymc, xxfs, mldm, mlmc, yjxkdm, yjxkmc, data_source
+            SELECT t.id, t.year, t.school_id, t.major_code, t.major_name, t.initial_exam, t.retest_exam, t.retest_note,
+                   t.plan_num, t.tuition, t.dwzymc, t.xxfs, t.mldm, t.mlmc, t.yjxkdm, t.yjxkmc, t.data_source
             FROM (
                 SELECT e.*,
                        ROW_NUMBER() OVER (
-                           PARTITION BY e.school_id, e.major_code
-                           ORDER BY e.year DESC,
+                           PARTITION BY e.school_id
+                           ORDER BY CASE WHEN e.year = #{latestYear} THEN 0 ELSE 1 END,
+                                    e.year DESC,
                                     CASE WHEN e.xxfs = '全日制' THEN 0 ELSE 1 END,
-                                    e.id ASC
+                                    e.major_code ASC, e.id ASC
                        ) AS rn
                 FROM major_enrollment e
+                WHERE e.mldm = #{gate}
             ) t
-            LEFT JOIN (
-                SELECT enrollment_id,
-                       AVG(CASE WHEN apply_num > 0 THEN apply_num END) AS avg_apply
-                FROM admission_data
-                GROUP BY enrollment_id
-            ) a ON a.enrollment_id = t.id
             WHERE t.rn = 1
-            ORDER BY COALESCE(a.avg_apply, 0) DESC, t.id ASC
+            ORDER BY MOD(t.school_id * 2654435761 + 97, 10007) ASC, t.school_id ASC
             LIMIT #{limit}
             """)
-    List<MajorEnrollment> hotEnrollments(@Param("limit") int limit);
+    List<MajorEnrollment> recallByGate(@Param("gate") String gate,
+                                        @Param("latestYear") Integer latestYear,
+                                        @Param("limit") int limit);
+
+    /**
+     * 降级热门榜单召回（审查 P2-2）：限定在目录年度 {@code year}、仅限配置的热门门类 {@code gates}，
+     * 只聚合这些招生行的报考人数；每校取热度最高的一行（同校多专业只留最热），按平均报考人数降序返回。
+     * 不再对全表 major_enrollment 开窗 + 全表 admission_data 聚合（"越降级越慢"），SQL 成本与目录总量脱钩。
+     */
+    @Select("""
+            <script>
+            SELECT t.id, t.year, t.school_id, t.major_code, t.major_name, t.initial_exam, t.retest_exam, t.retest_note,
+                   t.plan_num, t.tuition, t.dwzymc, t.xxfs, t.mldm, t.mlmc, t.yjxkdm, t.yjxkmc, t.data_source
+            FROM (
+                SELECT e.*,
+                       COALESCE(a.avg_apply, 0) AS heat,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY e.school_id
+                           ORDER BY COALESCE(a.avg_apply, 0) DESC,
+                                    CASE WHEN e.xxfs = '全日制' THEN 0 ELSE 1 END,
+                                    e.year DESC, e.id ASC
+                       ) AS rn
+                FROM major_enrollment e
+                LEFT JOIN (
+                    SELECT ad.enrollment_id,
+                           AVG(CASE WHEN ad.apply_num > 0 THEN ad.apply_num END) AS avg_apply
+                    FROM admission_data ad
+                    WHERE ad.enrollment_id IN (
+                        SELECT id FROM major_enrollment
+                        WHERE year = #{year}
+                        <if test="gates != null and gates.size() > 0">
+                          AND mldm IN
+                          <foreach collection="gates" item="g" open="(" separator="," close=")">#{g}</foreach>
+                        </if>
+                    )
+                    GROUP BY ad.enrollment_id
+                ) a ON a.enrollment_id = e.id
+                WHERE e.year = #{year}
+                <if test="gates != null and gates.size() > 0">
+                  AND e.mldm IN
+                  <foreach collection="gates" item="g" open="(" separator="," close=")">#{g}</foreach>
+                </if>
+            ) t
+            WHERE t.rn = 1
+            ORDER BY t.heat DESC, t.id ASC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<MajorEnrollment> hotEnrollments(@Param("year") Integer year,
+                                         @Param("gates") List<String> gates,
+                                         @Param("limit") int limit);
 }

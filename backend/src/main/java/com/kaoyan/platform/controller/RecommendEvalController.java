@@ -5,6 +5,7 @@ import com.kaoyan.platform.service.RecommendEvaluator;
 import com.kaoyan.platform.service.RecommendService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,9 +35,16 @@ public class RecommendEvalController {
         return Result.ok(evaluator.ablation(k));
     }
 
-    /** 推荐分桶缓存运行指标（桶数/条目数/命中/未命中/淘汰/当前目录年度） */
+    /** 推荐分桶缓存运行指标（桶数/条目数/估算字节/命中/未命中/淘汰/清理/当前目录版本） */
     @GetMapping("/cache-stats")
     public Result<Map<String, Object>> cacheStats() {
+        return Result.ok(recommendService.cacheStats());
+    }
+
+    /** 手动清空推荐分桶缓存（运维排障 / 压测复现用）：清空全部桶并递增世代号，累计统计计数保留 */
+    @PostMapping("/cache-clear")
+    public Result<Map<String, Object>> cacheClear() {
+        recommendService.clearCache();
         return Result.ok(recommendService.cacheStats());
     }
 }

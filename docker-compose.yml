@@ -13,6 +13,10 @@ services:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+      # 注意：/docker-entrypoint-initdb.d 只在数据卷【首次创建】时执行一次。
+      # 已有数据卷升级（新增表/列/索引/种子版本/迁移脚本）时需手工重放：
+      #   docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" < db/init-mysql.sql
+      # 该脚本可重复执行（DDL 幂等、种子 INSERT IGNORE、迁移幂等并在 sys_migration 记录）。
       - ./db/init-mysql.sql:/docker-entrypoint-initdb.d/init-mysql.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]

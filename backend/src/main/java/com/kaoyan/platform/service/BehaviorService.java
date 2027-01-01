@@ -33,6 +33,10 @@ public class BehaviorService {
 
     private final UserBehaviorMapper behaviorMapper;
     private final SchoolInfoMapper schoolMapper;
+    private final CatalogVersionService catalogVersionService;
+
+    /** 收藏变更触发推荐缓存失效的最小间隔：避免高频收藏把推荐缓存整体清空，同时保证全局行为变化最多 60s 内生效 */
+    private static final long FAVORITE_BUMP_INTERVAL_MILLIS = 60_000L;
 
     /** 记录浏览/对比行为（浏览做去重限频） */
     public void record(Long userId, Long schoolId, int type) {
@@ -69,17 +73,23 @@ public class BehaviorService {
                 .eq(UserBehavior::getSchoolId, schoolId)
                 .eq(UserBehavior::getBehaviorType, UserBehavior.TYPE_FAVORITE)
                 .last("LIMIT 1"));
+        boolean result;
         if (exist != null) {
             behaviorMapper.deleteById(exist.getId());
-            return false;
+            result = false;
+        } else {
+            UserBehavior b = new UserBehavior();
+            b.setUserId(userId);
+            b.setSchoolId(schoolId);
+            b.setBehaviorType(UserBehavior.TYPE_FAVORITE);
+            b.setCreateTime(LocalDateTime.now());
+            behaviorMapper.insert(b);
+            result = true;
         }
-        UserBehavior b = new UserBehavior();
-        b.setUserId(userId);
-        b.setSchoolId(schoolId);
-        b.setBehaviorType(UserBehavior.TYPE_FAVORITE);
-        b.setCreateTime(LocalDateTime.now());
-        behaviorMapper.insert(b);
-        return true;
+        // 全体用户收藏参与推荐 ItemCF：节流 bump 目录版本，使其它用户的推荐缓存最多 60s 内感知行为变化；
+        // 本人推荐结果由缓存 key 中的收藏指纹即时区分。
+        catalogVersionService.bumpThrottled("用户收藏变更", FAVORITE_BUMP_INTERVAL_MILLIS);
+        return result;
     }
 
     /** 批量查询收藏状态（一次 SQL，避免列表页逐行查询） */

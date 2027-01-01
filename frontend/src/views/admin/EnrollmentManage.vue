@@ -24,7 +24,16 @@
     <el-table :key="isNarrow ? 'narrow' : 'wide'" :data="records" v-loading="loading" border size="small" style="width: 100%" class="admin-table">
       <el-table-column prop="id" label="ID" width="56" align="center" />
       <el-table-column prop="year" label="招生年度" width="80" align="center" />
-      <el-table-column prop="schoolName" label="培养单位" min-width="100" show-overflow-tooltip />
+      <el-table-column prop="schoolName" label="院校名称" min-width="100" show-overflow-tooltip />
+      <el-table-column prop="dwzymc" label="培养单位（院系）" min-width="104" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.dwzymc || '—' }}</template>
+      </el-table-column>
+      <el-table-column prop="xxfs" label="学习方式" width="78" align="center">
+        <template #default="{ row }">{{ row.xxfs || '全日制' }}</template>
+      </el-table-column>
+      <el-table-column label="门类" width="84" align="center">
+        <template #default="{ row }">{{ row.mldm ? `${row.mldm} ${row.mlmc || ''}`.trim() : '—' }}</template>
+      </el-table-column>
       <el-table-column prop="majorCode" label="专业代码" width="82" align="center" />
       <el-table-column prop="majorName" label="专业名称" min-width="110" show-overflow-tooltip />
       <el-table-column prop="initialExam" label="初试科目" min-width="128" show-overflow-tooltip />
@@ -52,17 +61,31 @@
         <el-form-item label="招生年度" required>
           <el-input-number v-model="form.year" :min="2000" :max="2100" />
         </el-form-item>
-        <el-form-item label="培养单位" required>
+        <el-form-item label="院校名称" required>
           <el-select v-model="form.schoolId" filterable style="width: 320px" placeholder="请选择院校">
             <el-option v-for="s in schoolOptions" :key="s.id" :label="schoolOptionLabel(s)" :value="s.id" />
           </el-select>
           <el-button link type="primary" @click="router.push('/admin/schools')">没有？去院校管理新增</el-button>
         </el-form-item>
+        <el-form-item label="培养单位（院系）">
+          <el-input v-model="form.dwzymc" placeholder="如 计算机与通信工程学院（未公布可留空）" maxlength="60" style="width: 320px" />
+        </el-form-item>
+        <el-form-item label="学习方式">
+          <el-select v-model="form.xxfs" style="width: 160px">
+            <el-option label="全日制" value="全日制" />
+            <el-option label="非全日制" value="非全日制" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="专业代码" required>
-          <el-input v-model="form.majorCode" placeholder="如 081200" style="width: 320px" />
+          <el-input v-model="form.majorCode" placeholder="如 081200" maxlength="10" style="width: 320px" />
+          <span v-if="form.majorCode" class="gate-hint">{{ derivedGate ? `门类：${derivedGate}（按专业代码前 2 位自动推导）` : '专业代码应以标准门类代码 01~14 开头' }}</span>
         </el-form-item>
         <el-form-item label="专业名称" required>
           <el-input v-model="form.majorName" placeholder="如 计算机科学与技术" style="width: 320px" />
+        </el-form-item>
+        <el-form-item label="一级学科">
+          <el-input v-model="form.yjxkdm" placeholder="代码，如 0812" maxlength="6" style="width: 120px" />
+          <el-input v-model="form.yjxkmc" placeholder="名称，如 计算机科学与技术" maxlength="50" style="width: 220px; margin-left: 8px" />
         </el-form-item>
         <el-form-item label="初试科目" required>
           <el-input v-model="form.initialExam" placeholder="如 408 计算机学科专业基础" style="width: 400px" />
@@ -173,8 +196,20 @@ const editing = ref(false)
 const editId = ref(null)
 const form = reactive({
   year: 2026, schoolId: undefined, majorCode: '', majorName: '',
+  dwzymc: '', xxfs: '全日制', yjxkdm: '', yjxkmc: '',
   initialExam: '', retestExam: '', retestNote: '官方未公布', planNum: 30, tuition: 8000,
   dataSource: '管理员录入'
+})
+
+const GATE_NAMES = {
+  '01': '哲学', '02': '经济学', '03': '法学', '04': '教育学', '05': '文学', '06': '历史学', '07': '理学',
+  '08': '工学', '09': '农学', '10': '医学', '11': '军事学', '12': '管理学', '13': '艺术学', '14': '交叉学科'
+}
+/** 门类由专业代码前 2 位推导（与后端 MajorEnrollment.gateOf 一致，不再手工填写） */
+const derivedGate = computed(() => {
+  const code = (form.majorCode || '').trim()
+  const gate = code.slice(0, 2)
+  return code.length >= 2 && GATE_NAMES[gate] ? `${gate} ${GATE_NAMES[gate]}` : ''
 })
 
 const admissionVisible = ref(false)
@@ -221,6 +256,7 @@ function openCreate() {
   editId.value = null
   Object.assign(form, {
     year: new Date().getFullYear(), schoolId: undefined, majorCode: '', majorName: '',
+    dwzymc: '', xxfs: '全日制', yjxkdm: '', yjxkmc: '',
     initialExam: '', retestExam: '', retestNote: '官方未公布', planNum: 30, tuition: 8000,
     dataSource: '管理员录入'
   })
@@ -232,6 +268,8 @@ function openEdit(row) {
   editId.value = row.id
   Object.assign(form, {
     year: row.year, schoolId: row.schoolId, majorCode: row.majorCode, majorName: row.majorName,
+    dwzymc: row.dwzymc || '', xxfs: row.xxfs || '全日制',
+    yjxkdm: row.yjxkdm || '', yjxkmc: row.yjxkmc || '',
     initialExam: row.initialExam, retestExam: row.retestExam, retestNote: row.retestNote,
     planNum: row.planNum, tuition: row.tuition, dataSource: row.dataSource
   })
@@ -240,7 +278,11 @@ function openEdit(row) {
 
 async function save() {
   if (!form.schoolId || !form.majorCode || !form.majorName || !form.initialExam || !form.year) {
-    ElMessage.warning('请完整填写招生年度、培养单位、专业代码、专业名称与初试科目')
+    ElMessage.warning('请完整填写招生年度、院校名称、专业代码、专业名称与初试科目')
+    return
+  }
+  if (!derivedGate.value) {
+    ElMessage.warning('专业代码格式不正确：应以标准学科门类代码（01~14）开头')
     return
   }
   saving.value = true
@@ -395,5 +437,6 @@ onMounted(() => {
 .fail-list ul { padding-left: 18px; margin: 0; }
 .fail-list li { font-size: 13px; line-height: 1.8; color: #606266; }
 .year-hint { margin-left: 12px; font-size: 12px; color: #67c23a; }
+.gate-hint { margin-left: 10px; font-size: 12px; color: #909399; }
 .year-hint.warn { color: #e6a23c; font-weight: 600; }
 </style>

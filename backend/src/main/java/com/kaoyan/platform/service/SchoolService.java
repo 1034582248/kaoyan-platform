@@ -41,11 +41,14 @@ public class SchoolService {
     private final MajorDictService majorDictService;
     private final RecommendProperties props;
 
+    private static final java.util.regex.Pattern EVAL_GRADE = java.util.regex.Pattern.compile("^[A-C][+-]?$");
+
     /**
      * 院校分页筛选。
-     * keyword 匹配院校名称；province/level 精确匹配；eval（学科评估等级，兼容 0812:A+ / 纯档位）按档位匹配；
-     * majorCode 前缀匹配（如 0812）；majorName 专业名称模糊匹配；mldm 门类代码（如 08）；
-     * xxfs 学习方式（全日制/非全日制）；initialExam 包含匹配（如 408）；year 为招生年度，未指定时取该专业最新年度。
+     * keyword 匹配院校名称；province/level 精确匹配；eval（学科评估档位，如 A+，兼容 0812:A+ 历史数据）按档位匹配，
+     * 非法档位直接拒绝（审查 P2-9）；majorCode 前缀匹配（如 0812）；majorName 专业名称模糊匹配；
+     * mldm 门类代码（如 08）；xxfs 学习方式（全日制/非全日制）；initialExam 包含匹配（如 408）；
+     * year 为招生年度，未指定时取该专业最新年度。
      */
     public Map<String, Object> page(int pageNo, int pageSize, String keyword, String province,
                                     String level, String eval, String majorCode, String initialExam, Integer year,
@@ -53,25 +56,53 @@ public class SchoolService {
         boolean hasEnrollmentFilter = notBlank(majorCode) || notBlank(initialExam) || year != null
                 || notBlank(mldm) || notBlank(xxfs) || notBlank(majorName);
 
+        if (notBlank(eval)) {
+            String grade = eval.trim();
+            if (!EVAL_GRADE.matcher(grade).matches()) {
+                throw new BizException("学科评估档位格式不正确，应为 A+ / A / A- / B+ / B / B- / C+ / C / C- 之一");
+            }
+            eval = grade;
+        }
+
         // 专业名称模糊匹配：先用内存字典（去重专业名）过滤出命中名称，SQL 侧以 IN 回表（非空保证）。
-        // 无任何名称命中时直接返回空页，不下发任何全表扫描查询。
+        // 无任何名称命中时直接返回空页；命中名称过多（关键词过泛，如单字）时明确报错，避免 IN 列表参数爆炸与查询退化（P2-6）。
         List<String> majorNames = null;
         if (notBlank(majorName)) {
-            majorNames = majorDictService.matchNames(majorName);
+            String kw = majorName.trim();
+            majorNames = majorDictService.matchNames(kw);
             if (majorNames.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
+            }
+            if (majorNames.size() > props.getMajorNameMaxNames()) {
+                throw new BizException("专业名称关键词「" + kw + "」过于宽泛（命中 " + majorNames.size()
+                        + " 个专业名称），请补充更精确的关键词（如“计算机”“软件工程”）");
+            }
+        }
+        // 初试科目包含匹配：同样先按去重科目文本字典过滤再 IN 回表（替代无索引 LIKE，P1-5）
+        List<String> examNames = null;
+        if (notBlank(initialExam)) {
+            String kw = initialExam.trim();
+            examNames = majorDictService.matchExamNames(kw);
+            if (examNames.isEmpty()) {
+                return emptyPage(pageNo, pageSize);
+            }
+            if (examNames.size() > props.getInitialExamMaxNames()) {
+                throw new BizException("初试科目关键词「" + kw + "」过于宽泛（命中 " + examNames.size()
+                        + " 个科目），请补充更精确的科目名称或代码");
             }
         }
 
         // 招生条件下推方式二选一：
-        // - 门类 / 专业代码前缀 / 年度：条件有索引且命中面通常较广 → 相关 EXISTS 由 school_info 侧逐校点查；
-        // - 专业名称 / 初试科目 / 学习方式：在大量院校上都不命中，相关 EXISTS 会逐校扫完该校全部招生行，
-        //   故先 SQL 侧 DISTINCT 出命中院校 ID（专业名称走索引），再以 id IN (...) 分页。
-        boolean useExists = hasEnrollmentFilter && !notBlank(majorName) && !notBlank(initialExam) && !notBlank(xxfs);
+        // - 门类 / 年度（及其组合）：条件等值、命中面广且可由 (mldm, school_id) 索引点查 → 相关 EXISTS 由 school_info 侧逐校判定；
+        // - 专业代码前缀 / 专业名称 / 初试科目 / 学习方式：相关 EXISTS 会逐校扫完该校全部招生行再判定不存在
+        //   （审查 P2-8 实测 14 万行下 majorCode=9999 空结果 1.2s、majorCode=0812 126ms），
+        //   故先 SQL 侧 DISTINCT 出命中院校 ID（走 (major_code, school_id) 等覆盖索引，5~10ms），再以 id IN (...) 分页。
+        boolean useExists = hasEnrollmentFilter && !notBlank(majorCode) && !notBlank(majorName)
+                && !notBlank(initialExam) && !notBlank(xxfs);
         List<Long> schoolIds = null;
         if (hasEnrollmentFilter && !useExists) {
             schoolIds = enrollmentMapper.selectSchoolIdsByEnrollment(
-                    majorCode, initialExam, year, mldm, xxfs, majorNames);
+                    majorCode, examNames, year, mldm, xxfs, majorNames);
             if (schoolIds.isEmpty()) {
                 return emptyPage(pageNo, pageSize);
             }
@@ -87,7 +118,7 @@ public class SchoolService {
         // 当前页院校（最多 50 所）在 SQL 侧用窗口函数各取一条展示行 + 命中专业数，不再加载每校全部专业行到 Java 挑选
         List<Long> pageSchoolIds = schools.stream().map(SchoolInfo::getId).toList();
         Map<Long, MajorEnrollment> picked = enrollmentMapper.pickForSchools(
-                        pageSchoolIds, majorCode, initialExam, year, mldm, xxfs, majorNames)
+                        pageSchoolIds, majorCode, examNames, year, mldm, xxfs, majorNames)
                 .stream().collect(Collectors.toMap(MajorEnrollment::getSchoolId, e -> e));
 
         List<Long> enrollmentIds = picked.values().stream().map(MajorEnrollment::getId).toList();
@@ -118,7 +149,20 @@ public class SchoolService {
         return pageResult(page, items);
     }
 
+    /** 详情接口（兼容旧调用）：默认仅返回该校最新招生年度目录（审查 P3-1） */
     public SchoolDetailVO detail(Long schoolId, Long userId) {
+        return detail(schoolId, userId, null, null);
+    }
+
+    /**
+     * 院校详情（按年度/门类过滤，审查 P3-1）。
+     *
+     * <p>全量目录下单校可达上百条专业行、每条附带全部录取数据，一次返回完整 JSON 会让首屏载荷升到数百 KB。
+     * 因此默认只返回该校<b>最新招生年度</b>的目录；可传 {@code year} 指定年度、{@code year <= 0} 查看全部年度，
+     * 或传 {@code mldm} 只看某门类；并设单次返回行数上限 {@code detail-max-enrollments}。
+     * 响应附带 {@code availableYears}（该校有目录的年度列表，降序）与 {@code truncated}（是否因上限截断）。</p>
+     */
+    public SchoolDetailVO detail(Long schoolId, Long userId, Integer year, String mldm) {
         SchoolInfo school = schoolMapper.selectById(schoolId);
         if (school == null) {
             throw new BizException("院校不存在");
@@ -126,10 +170,34 @@ public class SchoolService {
         SchoolDetailVO vo = new SchoolDetailVO();
         vo.setSchool(school);
         vo.setFavorited(behaviorService.favoriteSchoolIds(userId, List.of(schoolId)).contains(schoolId));
-        List<MajorEnrollment> enrollments = enrollmentMapper.selectList(
-                new LambdaQueryWrapper<MajorEnrollment>()
-                        .eq(MajorEnrollment::getSchoolId, schoolId)
-                        .orderByDesc(MajorEnrollment::getYear));
+
+        List<MajorEnrollment> yearsRows = enrollmentMapper.selectList(new LambdaQueryWrapper<MajorEnrollment>()
+                .select(MajorEnrollment::getYear)
+                .eq(MajorEnrollment::getSchoolId, schoolId)
+                .groupBy(MajorEnrollment::getYear)
+                .orderByDesc(MajorEnrollment::getYear));
+        List<Integer> availableYears = yearsRows.stream().map(MajorEnrollment::getYear)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        vo.setAvailableYears(availableYears);
+
+        Integer latestYear = availableYears.isEmpty() ? null : availableYears.get(0);
+        Integer effectiveYear = year == null ? latestYear : (year <= 0 ? null : year);
+
+        LambdaQueryWrapper<MajorEnrollment> qw = new LambdaQueryWrapper<MajorEnrollment>()
+                .eq(MajorEnrollment::getSchoolId, schoolId)
+                .eq(effectiveYear != null, MajorEnrollment::getYear, effectiveYear)
+                .eq(notBlank(mldm), MajorEnrollment::getMldm, mldm)
+                .orderByDesc(MajorEnrollment::getYear)
+                .orderByAsc(MajorEnrollment::getMajorCode)
+                .orderByAsc(MajorEnrollment::getId);
+        int max = Math.max(1, props.getDetailMaxEnrollments());
+        List<MajorEnrollment> enrollments = enrollmentMapper.selectList(qw.last("LIMIT " + (max + 1)));
+        vo.setTruncated(enrollments.size() > max);
+        if (enrollments.size() > max) {
+            enrollments = enrollments.subList(0, max);
+        }
+        vo.setYear(effectiveYear);
+
         Map<Long, List<AdmissionData>> admissionMap = loadAdmissions(
                 enrollments.stream().map(MajorEnrollment::getId).toList());
         List<SchoolDetailVO.EnrollmentVO> vos = new ArrayList<>();

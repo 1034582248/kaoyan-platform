@@ -24,8 +24,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -92,15 +96,40 @@ public class EnrollmentController {
         return xlsx(excelService.template(), "考研信息导入模板.xlsx");
     }
 
-    /** 按当前筛选条件导出 Excel（流式写出：SXSSF 滑动窗口 + 主键游标分页，14 万行不占满堆内存） */
+    /**
+     * 按当前筛选条件导出 Excel（审查 P2-11：先写临时文件，成功后再设置响应头并流式转发）。
+     *
+     * <p>导出过程中若 DB 异常 / 临时目录满等，临时文件阶段即抛出 {@code BizException}，此时响应尚未提交，
+     * 由全局异常处理器返回 JSON 错误；只有导出完整成功后才写 200 响应，客户端不会拿到「200 + 截断 xlsx」。
+     * 导出按导入顺序（主键升序）排列，keyset 分页扫描（审查 P2-12），14 万行不占满堆内存。</p>
+     */
     @GetMapping("/export")
     public void export(@RequestParam(required = false) String keyword,
                        @RequestParam(required = false) Integer year,
                        HttpServletResponse response) throws IOException {
-        String encoded = URLEncoder.encode("考研信息导出.xlsx", StandardCharsets.UTF_8).replace("+", "%20");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encoded);
-        response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        excelService.export(keyword, year, response.getOutputStream());
+        Path tmp = Files.createTempFile("kaoyan-enroll-export-", ".xlsx");
+        try {
+            excelService.exportToFile(keyword, year, tmp);
+            long size = Files.size(tmp);
+            String encoded = URLEncoder.encode("考研信息导出.xlsx", StandardCharsets.UTF_8).replace("+", "%20");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encoded);
+            response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            response.setContentLengthLong(size);
+            try (InputStream in = Files.newInputStream(tmp); OutputStream out = response.getOutputStream()) {
+                in.transferTo(out);
+                out.flush();
+            } catch (IOException e) {
+                // 文件已完整生成，失败只可能是客户端断开/网络中断，记录即可（响应已无法回退）
+                org.slf4j.LoggerFactory.getLogger(EnrollmentController.class)
+                        .warn("导出文件转发中断（客户端可能已断开）：{}", e.getMessage());
+            }
+        } finally {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException ignored) {
+                // 临时文件清理失败不影响导出结果，交由系统临时目录清理
+            }
+        }
     }
 
     /** 批量导入（非法行与重复行不阻断整批，返回明细） */

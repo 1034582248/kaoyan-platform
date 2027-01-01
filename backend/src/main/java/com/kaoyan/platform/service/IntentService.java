@@ -27,6 +27,13 @@ public class IntentService {
         if (form.getPredictScore() != null && (form.getPredictScore() < 0 || form.getPredictScore() > 500)) {
             throw new BizException("预估初试成绩应在 0-500 之间");
         }
+        // 审查 P2-3：专业代码必须为 6 位专业代码或 4 位专业类代码，拒绝空值/短码，
+        // 避免推荐召回进入「全表扫描」或无效路径
+        String code = form.getMajorCode() == null ? "" : form.getMajorCode().trim();
+        if (!code.matches("\\d{4}|\\d{6}")) {
+            throw new BizException("请选择有效的目标专业（专业代码应为 4 位专业类代码或 6 位专业代码）");
+        }
+        form.setMajorCode(code);
         UserIntent exist = getByUserId(userId);
         if (exist == null) {
             UserIntent intent = new UserIntent();

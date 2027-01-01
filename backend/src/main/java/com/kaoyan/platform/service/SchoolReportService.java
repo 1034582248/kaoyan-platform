@@ -2,6 +2,7 @@ package com.kaoyan.platform.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.kaoyan.platform.common.BizException;
+import com.kaoyan.platform.config.RecommendProperties;
 import com.kaoyan.platform.entity.AdmissionData;
 import com.kaoyan.platform.entity.MajorEnrollment;
 import com.kaoyan.platform.entity.SchoolInfo;
@@ -39,8 +40,9 @@ import java.util.TreeMap;
  * 报告结构：
  * 1. 院校概况（层次 / 类型 / 地区 / 学科评估 / 官网与简章入口）
  * 2. 招生专业目录（按门类分节；传入意向专业代码时优先列示同专业类的相关专业，每门类最多列示 {@link #CATALOG_LIMIT} 条）
- * 3. 历年录取数据（复试线 / 单科线 / 报考与录取人数 / 报录比）
- * 4. 报考建议（传入预估分时输出加权复试线、录取概率与梯度；否则给通用建议）
+ * 3. 历年录取数据（复试线 / 单科线 / 报考与录取人数 / 报录比；只列示有录取数据的专业，最多
+ *    {@code report-admission-limit} 条子表，其余计数注明，审查 P3-1）
+ * 4. 报考建议（传入预估分时输出加权复试线、录取概率与梯度，最多 {@code report-advice-limit} 行，其余计数注明）
  *
  * 数据缺失处如实留空，不做任何编造；无官方口径的数据在文中注明来源限制。
  */
@@ -56,6 +58,7 @@ public class SchoolReportService {
     private final SchoolInfoMapper schoolMapper;
     private final MajorEnrollmentMapper enrollmentMapper;
     private final AdmissionDataMapper admissionMapper;
+    private final RecommendProperties props;
 
     /** 报告产物：文件名（不含扩展名）+ docx 内容 */
     public record Report(String schoolName, byte[] content) {
@@ -173,16 +176,32 @@ public class SchoolReportService {
                 }
             }
 
-            // 三、历年录取数据
+            // 三、历年录取数据（审查 P3-1：只列示有录取数据的专业，子表数量设上限，其余计数注明）
             heading(doc, "三、历年录取数据");
-            boolean anyAdmission = false;
-            for (MajorEnrollment e : enrollments) {
-                List<AdmissionData> list = byEnrollment.getOrDefault(e.getId(), List.of());
-                if (list.isEmpty()) {
-                    continue;
+            int admissionLimit = Math.max(1, props.getReportAdmissionLimit());
+            List<MajorEnrollment> withAdmission = enrollments.stream()
+                    .filter(e -> !byEnrollment.getOrDefault(e.getId(), List.of()).isEmpty())
+                    .toList();
+            int admissionOmitted = 0;
+            if (withAdmission.isEmpty()) {
+                body(doc, "暂无历年录取数据。");
+            } else {
+                // 优先列示意向同专业类，其次按目录顺序（年度倒序、专业代码升序）
+                String relateForAdmission = relatedPrefix(majorCode);
+                List<MajorEnrollment> ordered = new ArrayList<>(withAdmission);
+                if (relateForAdmission != null) {
+                    String rp = relateForAdmission;
+                    ordered.sort(Comparator.comparing((MajorEnrollment e) -> !isRelatedMajor(e, rp)));
                 }
-                anyAdmission = true;
-                subHeading(doc, e.getYear() + " 年 · " + e.getMajorCode() + " " + e.getMajorName());
+                int shown = 0;
+                for (MajorEnrollment e : ordered) {
+                    if (shown >= admissionLimit) {
+                        admissionOmitted = ordered.size() - shown;
+                        break;
+                    }
+                    List<AdmissionData> list = byEnrollment.get(e.getId());
+                    shown++;
+                    subHeading(doc, e.getYear() + " 年 · " + e.getMajorCode() + " " + e.getMajorName());
                 String[] header = {"年份", "复试线", "政治", "外语", "业务课", "报考人数", "实际录取", "报录比"};
                 String[][] rows = new String[list.size() + 1][];
                 rows[0] = header;
@@ -199,26 +218,35 @@ public class SchoolReportService {
                             ratioText(a),
                     };
                 }
-                XWPFTable t = doc.createTable(rows.length, header.length);
-                setBorders(t);
-                t.setWidth("100%");
-                fillTable(t, rows, 900);
-            }
-            if (!anyAdmission) {
-                body(doc, "暂无历年录取数据。");
+                    XWPFTable t = doc.createTable(rows.length, header.length);
+                    setBorders(t);
+                    t.setWidth("100%");
+                    fillTable(t, rows, 900);
+                }
+                if (admissionOmitted > 0) {
+                    body(doc, "注：该校共 " + ordered.size() + " 个专业有历年录取数据，本报告列示前 " + shown
+                            + " 个（优先意向同专业类），其余 " + admissionOmitted
+                            + " 个专业的录取数据未在报告中列示，完整数据以院校研究生院官方公布为准。");
+                }
             }
 
-            // 四、报考建议
+            // 四、报考建议（审查 P3-1：输出行数设上限，其余计数注明）
             heading(doc, "四、报考建议");
             if (predictScore != null && predictScore > 0) {
                 boolean anyProb = false;
                 String[] header = {"年度", "专业", "加权复试线", "预估分", "录取概率", "梯度"};
                 java.util.List<String[]> rows = new java.util.ArrayList<>();
                 rows.add(header);
+                int adviceLimit = Math.max(1, props.getReportAdviceLimit());
+                int adviceOmitted = 0;
                 for (MajorEnrollment e : enrollments) {
                     List<AdmissionData> list = byEnrollment.getOrDefault(e.getId(), List.of());
                     double wLine = RecommendService.weightedLine(list);
                     if (wLine <= 0) {
+                        continue;
+                    }
+                    if (rows.size() > adviceLimit) {
+                        adviceOmitted++;
                         continue;
                     }
                     Double avgRatio = avgRatio(list);
@@ -238,6 +266,10 @@ public class SchoolReportService {
                     setBorders(t);
                     t.setWidth("100%");
                     fillTable(t, rows.toArray(new String[0][]), 1200);
+                    if (adviceOmitted > 0) {
+                        body(doc, "注：另有 " + adviceOmitted + " 个有复试线数据的专业未在报考建议表中列示（每表最多 "
+                                + adviceLimit + " 行）。");
+                    }
                     body(doc, "口径说明：加权复试线按近三年复试线 0.5/0.3/0.2 加权（越近权重越大）；"
                             + "录取概率 = 50 +（预估分 − 加权复试线）× 1.8，再按平均报录比修正 ±12，限 3%~97%；"
                             + "梯度：≥80% 为「保」、60%~79% 为「稳」、<60% 为「冲」。该概率为规则启发式估算，仅供择校参考，不构成录取承诺。");
@@ -356,7 +388,8 @@ public class SchoolReportService {
             }
             int idx = t.indexOf(':');
             if (idx < 0) {
-                parts.add("计算机科学与技术（0812）：" + t);
+                // 审查 P3-3：无学科代码的历史纯档位不再一律归为 0812，按通用档位展示
+                parts.add("学科评估：" + t);
                 continue;
             }
             String code = t.substring(0, idx).trim();

@@ -20,8 +20,11 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 考研信息管理（管理端 CRUD）：以"招生年度 + 培养单位 + 专业代码"为唯一口径。
+ * 考研信息管理（管理端 CRUD）：以「招生年度 + 院校 + 专业代码 + 培养单位（院系）+ 学习方式」五元组为唯一口径
+ * （与 {@code uk_enrollment} 唯一键一致，审查 P1-2）；门类必须与专业代码前 2 位一致（审查 P3-4）。
  * 关键词过滤全部在 SQL 侧完成（先解析出院校 ID，再与专业字段做 OR），保证 total 与记录一致。
+ * 招生/录取数据的增删改完成后递增统一目录版本号（{@link CatalogVersionService#bump(String)}，审查 P2-16），
+ * 使专业字典快照与推荐缓存即时失效。
  */
 @Service
 @RequiredArgsConstructor
@@ -31,6 +34,7 @@ public class EnrollmentAdminService {
     private final AdmissionDataMapper admissionMapper;
     private final SchoolInfoMapper schoolMapper;
     private final DictLogService logService;
+    private final CatalogVersionService catalogVersionService;
 
     /** 分页查询：keyword 匹配院校名/专业代码/专业名 */
     public Map<String, Object> page(int pageNo, int pageSize, String keyword, Integer year) {
@@ -71,6 +75,12 @@ public class EnrollmentAdminService {
             item.put("planNum", e.getPlanNum());
             item.put("tuition", e.getTuition());
             item.put("dataSource", e.getDataSource());
+            item.put("dwzymc", e.getDwzymc());
+            item.put("xxfs", e.getXxfs());
+            item.put("mldm", e.getMldm());
+            item.put("mlmc", e.getMlmc());
+            item.put("yjxkdm", e.getYjxkdm());
+            item.put("yjxkmc", e.getYjxkmc());
             items.add(item);
         }
         Map<String, Object> result = new LinkedHashMap<>();
@@ -88,6 +98,7 @@ public class EnrollmentAdminService {
         enrollmentMapper.insert(e);
         logService.log(operator, "考研信息", "新增",
                 "新增招生记录：" + e.getYear() + " " + schoolName(e.getSchoolId()) + " " + e.getMajorCode());
+        catalogVersionService.bump("管理端新增招生记录 #" + e.getId());
         return e;
     }
 
@@ -103,6 +114,7 @@ public class EnrollmentAdminService {
         enrollmentMapper.updateById(exist);
         logService.log(operator, "考研信息", "修改",
                 "修改招生记录 #" + id + "：" + exist.getYear() + " " + schoolName(exist.getSchoolId()) + " " + exist.getMajorCode());
+        catalogVersionService.bump("管理端修改招生记录 #" + id);
         return exist;
     }
 
@@ -117,6 +129,7 @@ public class EnrollmentAdminService {
         enrollmentMapper.deleteById(id);
         logService.log(operator, "考研信息", "删除",
                 "删除招生记录 #" + id + "：" + exist.getYear() + " " + schoolName(exist.getSchoolId()) + " " + exist.getMajorCode());
+        catalogVersionService.bump("管理端删除招生记录 #" + id);
     }
 
     /** 查询某招生专业已录入的历年录取数据（按年度倒序），供管理端弹窗回显 */
@@ -157,6 +170,7 @@ public class EnrollmentAdminService {
             admissionMapper.insert(form);
             logService.log(operator, "考研信息", "录取数据",
                     "新增录取数据：招生专业 #" + form.getEnrollmentId() + "，" + form.getYear() + " 年");
+            catalogVersionService.bump("管理端新增录取数据：招生专业 #" + form.getEnrollmentId());
             return;
         }
         if (!overwrite) {
@@ -167,6 +181,7 @@ public class EnrollmentAdminService {
         admissionMapper.updateById(form);
         logService.log(operator, "考研信息", "录取数据",
                 "覆盖录取数据：招生专业 #" + form.getEnrollmentId() + "，" + form.getYear() + " 年");
+        catalogVersionService.bump("管理端覆盖录取数据：招生专业 #" + form.getEnrollmentId());
     }
 
     private void copy(MajorEnrollment from, MajorEnrollment to) {
@@ -180,14 +195,12 @@ public class EnrollmentAdminService {
         to.setPlanNum(from.getPlanNum());
         to.setTuition(from.getTuition());
         to.setDataSource(from.getDataSource());
-        // 全量化阶段三：门类/学习方式/培养单位随行保存；门类未填时按专业代码前 2 位自动推导
+        // 全量化阶段三：门类/学习方式/培养单位随行保存；门类由专业代码前 2 位推导（validate 已保证一致）
         to.setDwzymc(from.getDwzymc() == null ? "" : from.getDwzymc().trim());
         to.setXxfs(from.getXxfs() == null || from.getXxfs().isBlank() ? "全日制" : from.getXxfs().trim());
-        String gate = from.getMldm() == null || from.getMldm().isBlank()
-                ? MajorEnrollment.gateOf(from.getMajorCode()) : from.getMldm().trim();
+        String gate = MajorEnrollment.gateOf(from.getMajorCode().trim());
         to.setMldm(gate);
-        to.setMlmc(from.getMlmc() != null && !from.getMlmc().isBlank()
-                ? from.getMlmc().trim() : MajorEnrollment.gateName(gate));
+        to.setMlmc(MajorEnrollment.gateName(gate));
         to.setYjxkdm(from.getYjxkdm() == null || from.getYjxkdm().isBlank() ? null : from.getYjxkdm().trim());
         to.setYjxkmc(from.getYjxkmc() == null || from.getYjxkmc().isBlank() ? null : from.getYjxkmc().trim());
     }
@@ -198,6 +211,22 @@ public class EnrollmentAdminService {
         }
         if (form.getMajorCode() == null || form.getMajorCode().isBlank()) {
             throw new BizException("专业代码不能为空");
+        }
+        form.setMajorCode(form.getMajorCode().trim());
+        // 审查 P3-4：门类必须与专业代码前 2 位一致，不再接受手工填写的不一致门类
+        String gate = MajorEnrollment.gateOf(form.getMajorCode());
+        if (gate == null) {
+            throw new BizException("专业代码格式不正确：应为以标准学科门类代码（01~14）开头的数字代码，如 081200");
+        }
+        if (form.getMldm() != null && !form.getMldm().isBlank() && !gate.equals(form.getMldm().trim())) {
+            throw new BizException("门类与专业代码不一致：专业代码 " + form.getMajorCode() + " 对应门类为 "
+                    + gate + " " + MajorEnrollment.gateName(gate) + "，请留空由系统自动推导或修正门类");
+        }
+        if (form.getXxfs() != null && !form.getXxfs().isBlank()) {
+            String xf = form.getXxfs().trim();
+            if (!"全日制".equals(xf) && !"非全日制".equals(xf)) {
+                throw new BizException("学习方式仅支持「全日制」或「非全日制」");
+            }
         }
         if (form.getMajorName() == null || form.getMajorName().isBlank()) {
             throw new BizException("专业名称不能为空");
@@ -216,15 +245,46 @@ public class EnrollmentAdminService {
         }
     }
 
-    /** 唯一性校验：招生年度 + 培养单位 + 专业代码 */
-    private void checkUnique(Long excludeId, MajorEnrollment form) {
-        Long count = enrollmentMapper.selectCount(new LambdaQueryWrapper<MajorEnrollment>()
-                .eq(MajorEnrollment::getYear, form.getYear())
-                .eq(MajorEnrollment::getSchoolId, form.getSchoolId())
-                .eq(MajorEnrollment::getMajorCode, form.getMajorCode())
+    /**
+     * 统一唯一性校验（审查 P1-2）：招生年度 + 院校 + 专业代码 + 培养单位（院系）+ 学习方式 五元组，
+     * 与数据库唯一键 {@code uk_enrollment} 口径一致。培养单位空值归一为 ""、学习方式空值归一为「全日制」
+     * （与实体 {@link MajorEnrollment#uniqueKey()} 一致）。管理端新增/修改与 Excel 导入共用本方法。
+     *
+     * @param excludeId 修改时排除自身记录 ID，新增时传 null
+     * @return 已存在的同键记录数
+     */
+    public long countSameKey(Long excludeId, Integer year, Long schoolId, String majorCode,
+                             String dwzymc, String xxfs) {
+        String dw = dwzymc == null ? "" : dwzymc.trim();
+        String xf = normalizeXxfs(xxfs);
+        return enrollmentMapper.selectCount(new LambdaQueryWrapper<MajorEnrollment>()
+                .eq(MajorEnrollment::getYear, year)
+                .eq(MajorEnrollment::getSchoolId, schoolId)
+                .eq(MajorEnrollment::getMajorCode, majorCode == null ? null : majorCode.trim())
+                .eq(MajorEnrollment::getDwzymc, dw)
+                .eq(MajorEnrollment::getXxfs, xf)
                 .ne(excludeId != null, MajorEnrollment::getId, excludeId));
+    }
+
+    /** 学习方式归一：空值视为「全日制」（与唯一键/实体 uniqueKey 口径一致） */
+    public static String normalizeXxfs(String xxfs) {
+        return xxfs == null || xxfs.isBlank() ? "全日制" : xxfs.trim();
+    }
+
+    /** 唯一键的人类可读描述（用于冲突提示） */
+    public static String uniqueKeyText(Integer year, String schoolName, String majorCode, String dwzymc, String xxfs) {
+        String dw = dwzymc == null || dwzymc.isBlank() ? "（未填培养单位）" : dwzymc.trim();
+        return year + " 年 · " + schoolName + " · " + dw + " · " + normalizeXxfs(xxfs) + " · " + majorCode;
+    }
+
+    /** 唯一性校验：五元组重复时给出可读原因 */
+    private void checkUnique(Long excludeId, MajorEnrollment form) {
+        long count = countSameKey(excludeId, form.getYear(), form.getSchoolId(), form.getMajorCode(),
+                form.getDwzymc(), form.getXxfs());
         if (count > 0) {
-            throw new BizException("该招生年度下此院校与专业代码的记录已存在（招生年度+培养单位+专业代码需唯一）");
+            throw new BizException("记录已存在：" + uniqueKeyText(form.getYear(), schoolName(form.getSchoolId()),
+                    form.getMajorCode().trim(), form.getDwzymc(), form.getXxfs())
+                    + "（招生年度+院校+专业代码+培养单位+学习方式 需唯一）");
         }
     }
 

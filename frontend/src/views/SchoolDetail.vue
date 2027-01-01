@@ -37,12 +37,21 @@
         <template #header>
           <div class="card-head">
             <span>历年录取数据</span>
-            <el-input v-if="detail.enrollments.length" v-model="majorKeyword" placeholder="搜索专业代码 / 名称 / 学院"
-              clearable size="small" class="major-search">
-              <template #prefix><el-icon><Search /></el-icon></template>
-            </el-input>
+            <div class="head-tools">
+              <el-select v-if="availableYears.length" v-model="selectedYear" size="small" class="year-select"
+                placeholder="招生年度" @change="onYearChange">
+                <el-option v-for="y in availableYears" :key="y" :label="`${y} 年度`" :value="y" />
+                <el-option label="全部年度" :value="0" />
+              </el-select>
+              <el-input v-if="detail.enrollments.length" v-model="majorKeyword" placeholder="搜索专业代码 / 名称 / 学院"
+                clearable size="small" class="major-search">
+                <template #prefix><el-icon><Search /></el-icon></template>
+              </el-input>
+            </div>
           </div>
         </template>
+        <el-alert v-if="detail.truncated" type="info" :closable="false" show-icon class="trunc-alert"
+          :title="`该年度招生目录较多，当前仅展示前 ${detail.enrollments.length} 条（按专业代码升序截取）；可用页内搜索定位目标专业`" />
         <el-empty v-if="!detail.enrollments.length" description="暂无招生与录取数据" :image-size="80" />
         <template v-else>
           <el-empty v-if="!visibleGroups.length" :description="`未找到匹配「${majorKeyword}」的专业`" :image-size="72" />
@@ -151,6 +160,7 @@ const EMPTY_TEXT = '暂无官方数据'
 const route = useRoute()
 const router = useRouter()
 const detail = ref(null)
+const selectedYear = ref(null)
 const majorKeyword = ref('')
 const activeGroup = ref('')
 const selectedId = ref('')
@@ -223,14 +233,28 @@ function optionLabel(e) {
   return parts.join(' · ')
 }
 
-async function load() {
-  detail.value = await request.get(`/schools/${route.params.id}`)
+/** 可选招生年度（后端 availableYears 降序）；默认展示最新年度，可选「全部年度」 */
+const availableYears = computed(() => detail.value?.availableYears || [])
+
+async function load(year) {
+  const y = year !== undefined ? year : selectedYear.value
+  const params = y !== null && y !== undefined ? { year: y } : {}
+  detail.value = await request.get(`/schools/${route.params.id}`, { params })
+  // 首次加载由后端确定默认年度（最新年度）；空数据院校保持 0（全部年度）
+  if (selectedYear.value === null) {
+    selectedYear.value = detail.value.year ?? (availableYears.value[0] ?? 0)
+  }
   majorKeyword.value = ''
   const first = groups.value[0]
   activeGroup.value = first ? first.key : ''
   selectedId.value = first && first.items[0] ? String(first.items[0].id) : ''
   await nextTick()
   renderChart()
+}
+
+function onYearChange(y) {
+  // 切换年度：按年度重新拉取详情（默认仅返回最新年度，按年度筛选缩小首屏载荷）
+  load(y)
 }
 
 watch(visibleGroups, vg => {
@@ -384,11 +408,19 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   if (chart) { chart.dispose(); chart = null }
 })
-onMounted(load)
+watch(() => route.params.id, () => {
+  if (!route.params.id) return
+  selectedYear.value = null
+  load()
+})
+onMounted(() => load())
 </script>
 
 <style scoped>
 .detail-page { display: flex; flex-direction: column; gap: 18px; }
+.head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.year-select { width: 116px; }
+.trunc-alert { margin-bottom: 10px; }
 .school-hero {
   position: relative;
   overflow: hidden;

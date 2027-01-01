@@ -72,13 +72,26 @@ npm run dev
 ### 3. 使用 MySQL（可选）
 
 ```bash
-# 1) 建库并导入种子数据（脚本可重复执行）
+# 1) 建库并导入种子数据（脚本可重复执行；由 schema.sql + seed-base.sql + seed-biz.sql + migrations/V*.sql 生成）
 mysql -uroot -p < db/init-mysql.sql
 # 2) 修改 application-mysql.yml 连接信息后，以 profile 启动
 mvn spring-boot:run -Dspring-boot.run.profiles=mysql
 # 3) 表结构或种子数据变更后重新生成脚本
 python db/gen-mysql.py
 ```
+
+> **已有 MySQL 数据卷升级**：`docker-entrypoint-initdb.d` 仅在数据卷首次创建时执行，旧卷需手工重放 `db/init-mysql.sql`；若库中已存在旧的 4 个单列索引，请先执行
+> `ALTER TABLE major_enrollment DROP INDEX idx_enrollment_major, DROP INDEX idx_enrollment_mldm, DROP INDEX idx_enrollment_major_name, DROP INDEX idx_enrollment_initial_exam;`
+> 再重放脚本建立新的覆盖索引（详见工作区《阶段一二审查修正压测回归报告-2027-01-01.md》H2↔MySQL 差异清单）。本仓库的 MySQL 脚本尚未在 MySQL 8 实机回归。
+
+### 3.1 H2 启动期数据初始化
+
+- `schema.sql`：幂等 DDL（建表 / 补列 / 覆盖索引），每次启动执行，不含业务 UPDATE；
+- `seed-base.sql`：基础种子（`sys_dict` 字典等），按文件头 `seed-version` 版本化重放；
+- `seed-biz.sql`：业务种子（院校 / 招生 / 录取 / 资讯），仅业务表全空且 `sys_meta.seed.biz.initialized` 未置位时导入一次，之后重启不会覆盖管理端修改；
+- `migrations/V*.sql`：版本化数据迁移（`V001` 门类回填、`V002` 学科评估 0812: 前缀白名单），一次性执行并记录 `sys_migration`；
+- 全量招生目录导入请使用 `db/load-enrollments.py`（输入 JSON/CSV → 生成幂等 SQL，五元组 `year+school+majorCode+dwzymc+xxfs` 为幂等键，末尾递增 `catalog_version` 使推荐/字典缓存失效）；
+- 推荐缓存清空（运维/压测）：`POST /api/admin/recommend/cache-clear`（管理员）。
 
 ### 4. Docker 一键启动
 
@@ -110,7 +123,7 @@ cd backend && mvn test
 | `kaoyan.jwt.access-expire-hours` / `refresh-expire-days` | 访问令牌（默认 2 小时）/ 刷新令牌（默认 7 天）有效期 |
 | `KAOYAN_CORS_ORIGINS` | 允许跨域的来源白名单（逗号分隔），不再放行任意来源 |
 | `kaoyan.security.login-max-fail` / `login-lock-minutes` | 登录失败锁定阈值（默认 5 次 / 10 分钟） |
-| `kaoyan.seed.auto` | 是否在空库首次启动时导入种子数据（默认 true；MySQL profile 为 false） |
+| `kaoyan.seed.auto` | 是否在启动时自动执行 schema.sql / seed-base / seed-biz（仅空库）/ migrations（默认 true；MySQL profile 为 false，由 init-mysql.sql 负责） |
 | `spring.servlet.multipart.max-file-size` / `max-request-size` | 上传上限（默认 20MB）；Nginx 侧 `client_max_body_size 20m` 需保持一致 |
 | `kaoyan.recommend.*` | 推荐参数：`top-n`、`ahp-alpha`、`cf-beta`、`score-tolerance`、`level-step`、`recent-years`、`timeout-ms`、`cache-seconds`、`record-keep`、`calc-threads`（0=自动）、`calc-queue-size`（排队上限，队列满直接降级） |
 | `KAOYAN_H2_CONSOLE` | H2 控制台开关，**默认关闭**；控制台以 sa/空密码即可读写整库，生产禁止开启 |
@@ -187,6 +200,7 @@ kaoyan-platform/
 │       ├── layout/ router/ store/ api/
 ├── db/
 │   ├── init-mysql.sql      # MySQL 建库脚本（由 gen-mysql.py 生成）
-│   └── gen-mysql.py        # 从 schema.sql / data.sql 生成 MySQL 脚本
+│   ├── gen-mysql.py        # 从 schema.sql / seed-base.sql / seed-biz.sql / migrations/*.sql 生成 MySQL 脚本
+│   └── load-enrollments.py # 全量招生目录导入通道（JSON/CSV → 幂等 SQL，五元组幂等键）
 └── docker-compose.yml      # MySQL + 后端 + Nginx
 ```

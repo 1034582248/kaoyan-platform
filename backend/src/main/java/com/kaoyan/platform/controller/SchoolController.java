@@ -51,13 +51,16 @@ public class SchoolController {
 
     @GetMapping("/{id}")
     public Result<SchoolDetailVO> detail(@PathVariable Long id,
+                                         @RequestParam(required = false) Integer year,
+                                         @RequestParam(required = false) String mldm,
                                          @AuthenticationPrincipal LoginUser user) {
         Long userId = user == null ? null : user.getUserId();
         // 登录用户浏览详情时记录行为（用于协同过滤与浏览历史）
         if (userId != null) {
             behaviorService.record(userId, id, UserBehavior.TYPE_VIEW);
         }
-        return Result.ok(schoolService.detail(id, userId));
+        // year 缺省 = 该校最新招生年度（控制首屏载荷）；year<=0 = 全部年度；mldm 可按门类过滤
+        return Result.ok(schoolService.detail(id, userId, year, mldm));
     }
 
     /**

@@ -46,9 +46,34 @@ public class RecommendProperties {
     private int cacheMaxBuckets = 200;
 
     /**
-     * 目录年度（MAX(year)）校验间隔秒数：<=0 表示每次推荐都校验；变化时清空全部分桶。
-     * 同时用作招生目录字典（专业名称字典 / 专业选项快照）的目录版本校验间隔：版本 =（最新年度, 招生表最大主键），
-     * 变化时重建字典快照；<=0 表示每次请求重建（测试用）。
+     * 缓存条目估算总字节上限（审查 P2-15）：缓存按「字符长度估算」的条目权重累计，超出后按最早到期淘汰。
+     * 默认 64MB，避免 200×200 条上限在高活跃下把堆撑到数百 MB。
+     */
+    private long cacheMaxBytes = 64L * 1024 * 1024;
+
+    /**
+     * 列表「专业名称」模糊搜索允许命中的去重专业名上限（审查 P2-6）：命中名称过多时 IN 列表会参数爆炸
+     * 且查询退化到秒级，超出直接提示用户补充更精确的关键词（前端同时限制至少 2 个字符）。
+     */
+    private int majorNameMaxNames = 200;
+
+    /** 列表「初试科目」包含筛选允许命中的去重科目文本上限（字典过滤后走 IN 回表） */
+    private int initialExamMaxNames = 50;
+
+    /** 详情接口默认最多返回的专业行数（按年度筛选后仍超出时截断，避免单校全量目录拖慢首屏） */
+    private int detailMaxEnrollments = 300;
+
+    /** 择校报告第三节「历年录取数据」最多输出的专业子表数（审查 P3-1，其余在文中注明省略数量） */
+    private int reportAdmissionLimit = 15;
+
+    /** 择校报告第四节「报考建议」最多输出的行数（审查 P3-1） */
+    private int reportAdviceLimit = 15;
+
+    /**
+     * 统一目录版本校验间隔秒数（审查 P2-7）：<=0 表示每次校验。
+     * 版本由 {@code CatalogVersionService} 统一维护 = 显式版本号（catalog_version.epoch，管理端增删改/导入后 bump 即时生效）
+     * + 数据库派生兜底（MAX(year)、招生表 MAX(id)、录取表 MAX(id)）。专业字典快照与推荐缓存共用该版本，
+     * 版本变化时推荐缓存整体清空、字典快照重建。
      */
     private long catalogCheckSeconds = 60;
 
@@ -65,10 +90,22 @@ public class RecommendProperties {
     private int calcQueueSize = 32;
 
     /**
-     * 召回阶段候选专业行上限（SQL 侧 LIMIT）：全量目录（约 14 万专业行）下避免全表加载，
-     * 召回按「最新年度优先 + 同校同专业去重」在 SQL 层完成后再截断。
+     * 召回阶段候选上限（SQL 侧 LIMIT）：新召回按「每校最匹配一行」组织（候选上界 = 院校总数），
+     * 默认 1000 可覆盖全量约 1000 所院校；院校数超过上限时以哈希顺序均匀截断。
      */
-    private int recallLimit = 500;
+    private int recallLimit = 1000;
+
+    /**
+     * 降级热门榜单（hotFallback）限定的热门门类代码（逗号分隔，审查 P2-2）：
+     * 只统计当前目录年度、这些门类下的招生行，避免降级路径对全表开窗与全表聚合。
+     */
+    private String hotFallbackGates = "08,12,02,04,10";
+
+    /** 降级热门榜单本地缓存秒数（不写入用户分桶缓存；<=0 不缓存），避免过载时反复执行降级 SQL */
+    private int hotCacheSeconds = 60;
+
+    /** 降级热门榜单的独立短超时（毫秒，审查 P2-2）：超过后返回上一次的热门结果或空列表，不阻塞请求线程 */
+    private long fallbackTimeoutMs = 800;
 
     /** ItemCF 行为扫描时间窗口（天）：只统计近期收藏行为；<=0 表示不限时间 */
     private int cfWindowDays = 180;

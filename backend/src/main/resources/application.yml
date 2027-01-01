@@ -13,8 +13,11 @@ spring:
   sql:
     init:
       # 关闭 Spring 的自动 SQL 初始化（它会探测 classpath 下的 schema.sql/data.sql 并每次启动执行）。
-      # 建表与种子导入改由 SeedDataInitializer 接管：
-      #   schema.sql 幂等，每次启动执行；data.sql 只在空库首次启动导入一次，不会覆盖管理端的修改。
+      # 建表、种子与迁移改由 SeedDataInitializer 接管（审查 P1-1 / P4-3）：
+      #   schema.sql 幂等（仅 DDL，无业务 UPDATE），每次启动执行；
+      #   seed-base.sql 基础种子（字典/系统配置）按文件头 seed-version 决定是否重放；
+      #   seed-biz.sql 业务种子仅在空库首次启动（业务表全空且无 sys_meta 标记）导入一次；
+      #   migrations/V*.sql 版本化数据迁移，一次性执行并记录 sys_migration。
       mode: never
       encoding: UTF-8
   servlet:
@@ -39,7 +42,8 @@ mybatis-plus:
 
 kaoyan:
   seed:
-    # 是否在启动时自动建表（schema.sql，幂等）并在"空库首次启动"时导入 classpath:data.sql 种子数据。
+    # 是否在启动时自动建表（schema.sql，幂等）、执行基础/业务种子（seed-base.sql / seed-biz.sql，仅空库导入业务种子）
+    # 与版本化迁移（migrations/V*.sql）。MySQL profile 下为 false，由 db/init-mysql.sql 负责。
     # MySQL profile（application-mysql.yml）设为 false：建表与种子都由 db/init-mysql.sql 负责。
     auto: true
   jwt:
@@ -71,11 +75,19 @@ kaoyan:
     cache-score-band: 10       # 推荐缓存分桶：分数段（分），桶内仍按精确意向指纹命中
     cache-max-per-bucket: 200  # 单桶条目上限，超出先清过期再淘汰最早到期
     cache-max-buckets: 200     # 分桶总数上限，超出淘汰最久未访问桶
-    catalog-check-seconds: 60  # 目录版本（MAX(year)+MAX(id)）校验间隔：变化时清空推荐缓存并重建专业字典快照；<=0 每次重建
+    cache-max-bytes: 67108864  # 缓存条目估算字节总上限（默认 64MB），超出按最早到期淘汰
+    catalog-check-seconds: 60  # 目录版本（catalog_version.epoch + MAX(year)/MAX(id)）校验间隔：变化时清空推荐缓存并重建专业字典快照；<=0 每次重建
     record-keep: 200
     calc-threads: 0        # 推荐计算线程数，0 = 自动（max(2, 核数/2)）
     calc-queue-size: 32    # 推荐计算排队上限；队列满时直接降级为热门榜单，不在无界队列里堆积
-    recall-limit: 500      # 召回候选专业行上限（SQL 侧 LIMIT，全量目录下避免全表加载）
+    recall-limit: 1000     # 召回候选上限：按「每校最匹配一行」组织，默认等于全量院校规模，超出时哈希均匀截断
+    hot-fallback-gates: "08,12,02,04,10"  # 降级热门榜单限定的门类代码（只统计当前目录年度 + 这些门类的招生行）
+    hot-cache-seconds: 60  # 降级热门榜单本地缓存秒数（不写入用户分桶缓存）
+    major-name-max-names: 200   # 列表专业名称模糊搜索命中的去重名称上限，超出提示补充更精确关键词
+    initial-exam-max-names: 50  # 列表初试科目包含筛选命中的去重科目文本上限
+    detail-max-enrollments: 300 # 详情接口单次最多返回的专业行数（默认仅返回最新目录年度，可按 year/mldm 查询）
+    report-admission-limit: 15  # 择校报告第三节历年录取最多输出的专业子表数
+    report-advice-limit: 15     # 择校报告第四节报考建议最多输出的行数
     cf-window-days: 180    # ItemCF 行为扫描时间窗口（天），<=0 不限
     cf-scan-limit: 20000   # ItemCF 行为扫描条数上限（按时间倒序截取）
 

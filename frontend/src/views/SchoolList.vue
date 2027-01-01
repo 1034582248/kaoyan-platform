@@ -32,7 +32,7 @@
         </el-select>
       </el-form-item>
       <el-form-item label="专业名称">
-        <el-input v-model="query.majorName" placeholder="如 计算机 / 软件" clearable class="w-major-name" @keyup.enter="search" />
+        <el-input v-model="query.majorName" placeholder="如 计算机（至少 2 字）" clearable maxlength="20" class="w-major-name" @keyup.enter="search" />
       </el-form-item>
       <el-form-item label="专业代码">
         <el-select v-model="query.majorCode" placeholder="全部" clearable>
@@ -161,7 +161,15 @@ function displayRegion(row) {
   return [p, p && c && p === c ? '' : c].filter(Boolean).join(' ')
 }
 
-function search() { query.pageNo = 1; load() }
+function search() {
+  // 审查 P2-6：专业名称模糊搜索至少 2 个字符（单字会命中大量名称，后端 IN 列表过大且查询退化）
+  if ((query.majorName || '').trim().length === 1) {
+    ElMessage.warning('专业名称至少输入 2 个字符')
+    return
+  }
+  query.pageNo = 1
+  load()
+}
 function reset() {
   Object.assign(query, {
     pageNo: 1, keyword: '', province: '', level: '', eval: '',

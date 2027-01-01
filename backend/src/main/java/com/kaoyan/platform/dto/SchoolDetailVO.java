@@ -12,6 +12,12 @@ public class SchoolDetailVO {
     private SchoolInfo school;
     private Boolean favorited;
     private List<EnrollmentVO> enrollments;
+    /** 该校有招生目录的年度列表（降序），供前端年度切换 */
+    private List<Integer> availableYears;
+    /** 本次返回对应的招生年度（null 表示全部年度，year <= 0 时） */
+    private Integer year;
+    /** 是否因单次返回行数上限（detail-max-enrollments）被截断 */
+    private Boolean truncated;
 
     @Data
     public static class EnrollmentVO {

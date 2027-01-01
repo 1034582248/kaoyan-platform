@@ -25,6 +25,7 @@ public class SchoolAdminService {
     private final SchoolInfoMapper schoolMapper;
     private final MajorEnrollmentMapper enrollmentMapper;
     private final DictLogService logService;
+    private final CatalogVersionService catalogVersionService;
 
     public Map<String, Object> page(int pageNo, int pageSize, String keyword) {
         Page<SchoolInfo> page = schoolMapper.selectPage(new Page<>(pageNo, pageSize),
@@ -63,6 +64,7 @@ public class SchoolAdminService {
         }
         schoolMapper.insert(form);
         logService.log(operator, "院校信息", "新增", "新增院校：" + form.getName());
+        catalogVersionService.bump("管理端新增院校 #" + form.getId());
         return form;
     }
 
@@ -89,6 +91,7 @@ public class SchoolAdminService {
         }
         schoolMapper.updateById(exist);
         logService.log(operator, "院校信息", "修改", "修改院校 #" + id + "：" + exist.getName());
+        catalogVersionService.bump("管理端修改院校 #" + id);
         return exist;
     }
 
@@ -105,6 +108,7 @@ public class SchoolAdminService {
         }
         schoolMapper.deleteById(id);
         logService.log(operator, "院校信息", "删除", "删除院校 #" + id + "：" + exist.getName());
+        catalogVersionService.bump("管理端删除院校 #" + id);
     }
 
     private void validate(SchoolInfo form) {

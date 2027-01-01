@@ -16,12 +16,12 @@ public interface SchoolInfoMapper extends BaseMapper<SchoolInfo> {
      * <ul>
      *   <li><b>useExists = true</b>：把招生条件下推为相关 EXISTS 子查询。school_info 只有 1000 行左右，
      *       每校用 (mldm, school_id) / (school_id) 索引点查是否存在命中行即可，不再对全表 DISTINCT school_id
-     *       （120k 行扫描 40~50ms）。适用于门类 / 专业代码前缀 / 年度这类有索引、且命中面通常较广的条件
-     *       （实测 12 万行下 count 约 4~7ms、分页约 3~6ms）。</li>
+     *       （120k 行扫描 40~50ms）。仅用于门类 / 年度（及其组合）这类等值条件（实测 14 万行下 20~30ms）。</li>
      *   <li><b>useExists = false</b>：招生条件由调用方先用 {@code selectSchoolIdsByEnrollment} 在 SQL 侧
-     *       DISTINCT 出命中院校 ID（专业名称走 idx_enrollment_major_name，选择性高时 1~30ms），
-     *       再以 {@code id IN (...)} 分页。适用于专业名称模糊 / 初试科目 / 学习方式这类在大量院校上都不命中的条件
-     *       ——相关 EXISTS 会逐校扫完该校全部招生行再判定不存在（选择性命中时 300~500ms）。</li>
+     *       DISTINCT 出命中院校 ID（专业代码前缀 / 专业名称 / 初试科目 / 学习方式分别走
+     *       (major_code, school_id) / (major_name, school_id) / (initial_exam, school_id) / (xxfs, mldm, school_id)
+     *       覆盖索引，5~10ms），再以 {@code id IN (...)} 分页。适用于专业代码前缀与其余非等值/低选择性条件
+     *       ——相关 EXISTS 会逐校扫完该校全部招生行再判定不存在（审查 P2-8 实测 majorCode=9999 空结果 1.2s）。</li>
      * </ul>
      */
     @Select("""
@@ -61,7 +61,7 @@ public interface SchoolInfoMapper extends BaseMapper<SchoolInfo> {
                 <foreach collection="schoolIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
               </if>
             </where>
-            ORDER BY name ASC
+            ORDER BY name ASC, id ASC
             </script>
             """)
     IPage<SchoolInfo> selectSchoolPage(IPage<SchoolInfo> page,

@@ -59,23 +59,36 @@ ALTER TABLE major_enrollment DROP CONSTRAINT IF EXISTS uk_enrollment;
 ALTER TABLE major_enrollment ADD CONSTRAINT IF NOT EXISTS uk_enrollment UNIQUE (year, school_id, major_code, dwzymc, xxfs);
 -- 阶段三：学科评估字段通用化——加宽列并补 0812: 学科前缀（幂等，见下方通用 UPDATE）
 ALTER TABLE school_info ALTER COLUMN discipline_eval SET DATA TYPE VARCHAR(200);
+-- 覆盖索引升级（审查 P2-8）：单列索引被 (列, school_id) 覆盖索引取代，旧库删除冗余单列索引与 (mldm) 索引，
+-- 避免优化器选中需回表的旧索引（MySQL 存量库同理需手工 DROP INDEX 旧索引名，见 README 迁移说明）
+DROP INDEX IF EXISTS idx_enrollment_major;
+DROP INDEX IF EXISTS idx_enrollment_mldm;
+DROP INDEX IF EXISTS idx_enrollment_major_name;
+DROP INDEX IF EXISTS idx_enrollment_initial_exam;
 -- [/H2-ONLY]
 
--- 学科评估通用化：历史纯档位值（如 A+）补学科前缀 0812:（第四轮评估计算机科学与技术），已成为 0812:X/多学科格式的行跳过
-UPDATE school_info SET discipline_eval = CONCAT('0812:', discipline_eval)
-WHERE discipline_eval IS NOT NULL AND discipline_eval <> '' AND discipline_eval NOT LIKE '%:%';
+-- 学科评估字段为「学科代码:档位」结构，多学科分号分隔（如 0812:A+；纯档位历史值由 migrations/V002 白名单补前缀），
+-- 历史数据校正一律走 migrations/ 版本化迁移，schema.sql 只保留 DDL 与幂等补列，不写业务 UPDATE（审查 P4-3）。
+CREATE TABLE IF NOT EXISTS sys_meta (
+    meta_key   VARCHAR(64) PRIMARY KEY,
+    meta_value VARCHAR(500),
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 
--- 门类回填：按专业代码前缀映射（幂等，仅补 NULL；存量计算机类行与历史补录行适用）
-UPDATE major_enrollment SET mldm='08', mlmc='工学' WHERE mldm IS NULL AND major_code LIKE '08%';
-UPDATE major_enrollment SET mldm='01', mlmc='哲学' WHERE mldm IS NULL AND major_code LIKE '01%';
-UPDATE major_enrollment SET mldm='03', mlmc='法学' WHERE mldm IS NULL AND major_code LIKE '03%';
-UPDATE major_enrollment SET mldm='04', mlmc='教育学' WHERE mldm IS NULL AND major_code LIKE '04%';
-UPDATE major_enrollment SET mldm='05', mlmc='文学' WHERE mldm IS NULL AND major_code LIKE '05%';
-UPDATE major_enrollment SET mldm='07', mlmc='理学' WHERE mldm IS NULL AND major_code LIKE '07%';
-UPDATE major_enrollment SET mldm='10', mlmc='医学' WHERE mldm IS NULL AND major_code LIKE '10%';
-UPDATE major_enrollment SET mldm='12', mlmc='管理学' WHERE mldm IS NULL AND major_code LIKE '12%';
-UPDATE major_enrollment SET mldm='13', mlmc='艺术学' WHERE mldm IS NULL AND major_code LIKE '13%';
-UPDATE major_enrollment SET mldm='14', mlmc='交叉学科' WHERE mldm IS NULL AND major_code LIKE '14%';
+CREATE TABLE IF NOT EXISTS sys_migration (
+    version     VARCHAR(64) PRIMARY KEY,
+    description VARCHAR(200),
+    applied_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 目录版本号（推荐缓存 / 专业字典快照共用）：管理端写入、导入、录取数据变更时显式自增，见 CatalogVersionService
+CREATE TABLE IF NOT EXISTS catalog_version (
+    id      INT PRIMARY KEY,
+    version BIGINT NOT NULL
+);
+
+-- 学科评估通用化：历史纯档位值（如 A+）补学科前缀 0812:（第四轮评估计算机科学与技术），已成为 0812:X/多学科格式的行跳过
+-- 存量库数据校正已收编到 migrations/V002；新建空库的纯档位种子同样由迁移补齐（见 MigrationRunner）。
 
 CREATE TABLE IF NOT EXISTS admission_data (
     id            BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -150,12 +163,21 @@ CREATE TABLE IF NOT EXISTS sys_operation_log (
 -- 索引（高频查询路径；H2 支持 IF NOT EXISTS，MySQL 脚本由生成器转换为幂等写法）
 CREATE INDEX IF NOT EXISTS idx_enrollment_school ON major_enrollment (school_id);
 CREATE INDEX IF NOT EXISTS idx_enrollment_school_year ON major_enrollment (school_id, year);
-CREATE INDEX IF NOT EXISTS idx_enrollment_major ON major_enrollment (major_code);
-CREATE INDEX IF NOT EXISTS idx_enrollment_mldm ON major_enrollment (mldm);
+-- 覆盖索引（审查 P2-8，14 万行多年度压测暴露）：
+--   列表筛选 / 推荐召回都按「索引列等值或前缀 + 只取 school_id / 主键」访问；
+--   单列索引 (major_code) / (major_name) / (initial_exam) 会为每条命中回表取 school_id，
+--   改为 (列, school_id) 覆盖索引后 DISTINCT school_id 免回表（14 万行下 122ms → 5~7ms）。
+CREATE INDEX IF NOT EXISTS idx_enrollment_major_code_school ON major_enrollment (major_code, school_id);
 -- 门类+院校覆盖索引：列表按门类筛选只取 DISTINCT school_id 时免回表（12 万行回表 ~560ms → 索引扫描 ~78ms）
 CREATE INDEX IF NOT EXISTS idx_enrollment_mldm_school ON major_enrollment (mldm, school_id);
--- 专业名称索引：支撑「专业名称模糊搜索」改写（先对去重专业名 LIKE 过滤，再 IN 回表），避免全表扫描
-CREATE INDEX IF NOT EXISTS idx_enrollment_major_name ON major_enrollment (major_name);
+-- 门类+学习方式+院校覆盖索引：组合筛选「门类 08 + 非全日制」索引扫描免回表（14 万行 505ms → 25ms）
+CREATE INDEX IF NOT EXISTS idx_enrollment_mldm_xxfs_school ON major_enrollment (mldm, xxfs, school_id);
+-- 专业名称覆盖索引：支撑「专业名称模糊搜索」改写（先在应用侧专业名称字典过滤，再 IN 回表），避免全表扫描
+CREATE INDEX IF NOT EXISTS idx_enrollment_major_name_school ON major_enrollment (major_name, school_id);
+-- 学习方式覆盖索引（审查 P1-5 / 方案一-1 要求）：列表按学习方式筛选时 DISTINCT school_id 免回表
+CREATE INDEX IF NOT EXISTS idx_enrollment_xxfs_school ON major_enrollment (xxfs, school_id);
+-- 初试科目覆盖索引：筛选「初试科目包含 408」先经字典过滤出命中科目文本，再 IN 回表（见 MajorDictService.matchExamNames）
+CREATE INDEX IF NOT EXISTS idx_enrollment_initial_exam_school ON major_enrollment (initial_exam, school_id);
 CREATE INDEX IF NOT EXISTS idx_admission_enrollment ON admission_data (enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_behavior_user_type ON user_behavior (user_id, behavior_type);
 CREATE INDEX IF NOT EXISTS idx_behavior_school ON user_behavior (school_id);

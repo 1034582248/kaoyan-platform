@@ -1,6 +1,6 @@
 # 生产/实验室 MySQL 8 配置（数据库主线）：--spring.profiles.active=mysql 启用
 # 首次使用请先执行 db/init-mysql.sql 建库建表并导入种子数据，
-# 本 profile 关闭 Spring SQL 初始化（data.sql 为 H2 幂等语法）。
+# 本 profile 关闭 Spring SQL 初始化（种子脚本为 H2 MERGE 语法，MySQL 使用 db/init-mysql.sql）。
 spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -18,7 +18,7 @@ spring:
     init:
       mode: never
 # MySQL 侧建表与种子数据由 db/init-mysql.sql 负责（INSERT IGNORE 语义，不覆盖已有记录），
-# 因此关闭应用启动时的自动建表与种子导入，避免 H2 语法的 data.sql 在 MySQL 上执行。
+# 因此关闭应用启动时的自动建表、种子导入与迁移（kaoyan.seed.auto=false），避免 H2 语法的 seed-*.sql 在 MySQL 上执行。
 kaoyan:
   seed:
     auto: false

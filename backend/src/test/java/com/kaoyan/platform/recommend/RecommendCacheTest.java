@@ -128,4 +128,51 @@ class RecommendCacheTest {
         assertThat(stats.entries()).isZero();
         assertThat(stats.hits() + stats.misses()).isZero();
     }
+
+    @Test
+    @DisplayName("估算字节上限（审查 P2-15）：超出后按最早到期淘汰，字节统计回落到上限内")
+    void evictsByByteBudget() {
+        RecommendItem heavy = new RecommendItem(1L, "北京科技大学", "北京", "北京", "211", "理工",
+                "081200", "计算机科学与技术", "408 计算机学科专业基础", "548 计算机综合（上机）", 45, 320, 3.0,
+                0.7, 0.2, 0.8, 320, 65, "稳", null, null, false,
+                List.of("录取梯度：…".repeat(40), "分数匹配：…".repeat(40), "科目一致性：…".repeat(40)));
+        long oneWeight = RecommendCache.estimateBytes(List.of(heavy));
+        assertThat(oneWeight).isGreaterThan(1000);
+        // 上限约 2 条：写第 3 条时淘汰最早到期的条目
+        RecommendCache cache = new RecommendCache(100, 10, oneWeight * 2 + 100);
+        RecommendCache.BucketKey key = new RecommendCache.BucketKey("08", 320);
+        cache.put(key, "a", List.of(heavy), 10_000);
+        cache.put(key, "b", List.of(heavy), 50_000);
+        assertThat(cache.stats().entries()).isEqualTo(2);
+        cache.put(key, "c", List.of(heavy), 60_000);
+        RecommendCache.Stats stats = cache.stats();
+        assertThat(stats.entries()).isLessThanOrEqualTo(2);
+        assertThat(stats.bytes()).isLessThanOrEqualTo(oneWeight * 2 + 100);
+        assertThat(stats.evictions()).isEqualTo(1);
+        assertThat(cache.get(key, "a")).isNull();
+        assertThat(cache.get(key, "c")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("世代号（审查 P2-17）：clear 后携带旧世代号的写入被丢弃；clear 重置字节计数并累计清理次数")
+    void staleGenerationWriteDiscarded() {
+        RecommendCache cache = new RecommendCache(10, 10, 1024 * 1024);
+        RecommendCache.BucketKey key = new RecommendCache.BucketKey("08", 320);
+        long gen = cache.generation();
+        cache.put(key, "k1", List.of(item(1)), 60_000, gen);
+        assertThat(cache.stats().entries()).isEqualTo(1);
+
+        cache.clear();
+        long newGen = cache.generation();
+        assertThat(newGen).isGreaterThan(gen);
+        // 旧世代（清理前取得的世代号）写入被丢弃
+        assertThat(cache.put(key, "k2", List.of(item(2)), 60_000, gen)).isFalse();
+        assertThat(cache.stats().entries()).isZero();
+        assertThat(cache.stats().bytes()).isZero();
+        // 新世代写入成功
+        assertThat(cache.put(key, "k3", List.of(item(1)), 60_000, newGen)).isTrue();
+        assertThat(cache.stats().entries()).isEqualTo(1);
+        assertThat(cache.stats().clears()).isEqualTo(1);
+        assertThat(cache.stats().bytes()).isGreaterThan(0);
+    }
 }

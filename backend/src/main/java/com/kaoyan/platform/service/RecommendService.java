@@ -68,16 +68,17 @@ public class RecommendService {
     private final UserBehaviorMapper behaviorMapper;
     private final RecommendRecordMapper recommendMapper;
     private final RecommendProperties props;
+    private final CatalogVersionService catalogVersionService;
 
     /**
-     * 推荐结果分桶缓存：外桶 = 门类 + 分数段，桶内 key = userId|意向指纹|收藏指纹（精确命中）。
-     * 目录年度（major_enrollment.MAX(year)）变化时整体失效。
+     * 推荐结果分桶缓存：外桶 = 门类 + 分数段，桶内 key = 意向指纹|收藏指纹（不含 userId，相同意向与收藏的
+     * 不同用户共享条目，审查 P2-17）。目录版本（见 {@link CatalogVersionService}）变化时整体失效；
+     * 仅缓存正常结果（degraded=false），降级榜单不进入本缓存（审查 P2-14）。
      */
     private RecommendCache cache;
 
-    /** 缓存当前对应的目录年度与其最近一次校验时间 */
-    private volatile Integer catalogYear;
-    private volatile long catalogCheckedAt;
+    /** 缓存当前对应的统一目录版本与其最近一次校验时间 */
+    private volatile CatalogVersionService.Version catalogVersion;
 
     /**
      * 推荐计算线程池：有界线程 + 有界队列 + AbortPolicy。
@@ -85,6 +86,14 @@ public class RecommendService {
      * 最终所有推荐请求都排在慢任务后面（表现为"全站推荐长期降级"）。
      */
     private ThreadPoolExecutor executor;
+
+    /** 降级热门榜单专用线程池（独立短超时保护，避免与正常计算抢线程） */
+    private ThreadPoolExecutor hotExecutor;
+
+    /** 降级热门榜单本地短缓存（不写用户分桶缓存；精确结果列表 + 缓存时间） */
+    private volatile List<RecommendItem> hotCache;
+    private volatile long hotCachedAt;
+    private final Object hotLock = new Object();
 
     @PostConstruct
     public void initExecutor() {
@@ -102,15 +111,28 @@ public class RecommendService {
                 },
                 new ThreadPoolExecutor.AbortPolicy());
         executor.allowCoreThreadTimeOut(true);
-        cache = new RecommendCache(props.getCacheMaxPerBucket(), props.getCacheMaxBuckets());
-        log.info("推荐计算线程池已就绪：线程数 {}，排队上限 {}；分桶缓存：分数段 {} 分 / 单桶上限 {} / 桶数上限 {}",
-                threads, queueSize, props.getCacheScoreBand(), props.getCacheMaxPerBucket(), props.getCacheMaxBuckets());
+        hotExecutor = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(2),
+                r -> {
+                    Thread t = new Thread(r, "recommend-hot-fallback");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        hotExecutor.allowCoreThreadTimeOut(true);
+        cache = new RecommendCache(props.getCacheMaxPerBucket(), props.getCacheMaxBuckets(), props.getCacheMaxBytes());
+        log.info("推荐计算线程池已就绪：线程数 {}，排队上限 {}；分桶缓存：分数段 {} 分 / 单桶上限 {} / 桶数上限 {} / 估算字节上限 {}",
+                threads, queueSize, props.getCacheScoreBand(), props.getCacheMaxPerBucket(),
+                props.getCacheMaxBuckets(), props.getCacheMaxBytes());
     }
 
     @PreDestroy
     public void shutdown() {
         if (executor != null) {
             executor.shutdownNow();
+        }
+        if (hotExecutor != null) {
+            hotExecutor.shutdownNow();
         }
     }
 
@@ -137,21 +159,24 @@ public class RecommendService {
         RecommendCache.BucketKey bucketKey = new RecommendCache.BucketKey(
                 RecommendCache.gateOf(effectiveIntent.getMajorCode()),
                 RecommendCache.scoreBandOf(effectiveIntent.getPredictScore(), props.getCacheScoreBand()));
-        String key = cacheKey(userId, effectiveIntent, myFavs);
+        String key = cacheKey(effectiveIntent, myFavs);
+        long generation = cache.generation();
         List<RecommendItem> hit = cache.get(bucketKey, key);
         if (hit != null) {
+            // 跨用户共享命中：结果对本用户同样有效；非试算请求仍按本用户记录推荐历史
+            if (!override) {
+                saveRecords(userId, hit);
+            }
             return hit;
         }
 
         List<RecommendItem> items;
+        boolean degraded = false;
         try {
             Future<List<Scored>> future = executor.submit(() -> rank(effectiveIntent, myFavs, true, true));
             try {
                 List<Scored> scored = future.get(props.getTimeoutMs(), TimeUnit.MILLISECONDS);
                 items = toItems(effectiveIntent, scored, false);
-                if (!override) {
-                    saveRecords(userId, scored, items);
-                }
             } catch (TimeoutException e) {
                 // 注意：cancel(true) 只能中断线程，无法中断已经在执行的 JDBC 查询。
                 // 真正的兜底是"有界线程池 + 有界队列"：慢查询最多占住 calcThreads 个线程，
@@ -160,60 +185,82 @@ public class RecommendService {
                 log.warn("推荐计算超时（>{}ms），降级为热门院校榜单，userId={}，线程池运行中 {} / 排队 {}",
                         props.getTimeoutMs(), userId, executor.getActiveCount(), executor.getQueue().size());
                 items = hotFallback();
+                degraded = true;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 future.cancel(true);
                 items = hotFallback();
+                degraded = true;
             } catch (ExecutionException e) {
                 log.error("推荐计算异常，降级为热门院校榜单，userId={}", userId, e.getCause());
                 items = hotFallback();
+                degraded = true;
             }
         } catch (RejectedExecutionException e) {
             log.warn("推荐计算线程池已饱和（运行中 {} / 排队 {}），直接降级为热门院校榜单，userId={}",
                     executor.getActiveCount(), executor.getQueue().size(), userId);
             items = hotFallback();
+            degraded = true;
         }
-        cache.put(bucketKey, key, items, props.getCacheSeconds() * 1000);
+        if (!degraded) {
+            // 审查 P2-14：仅缓存正常结果；降级榜单不写用户分桶缓存（失败瞬间不再把降级结果固化 300s）。
+            // 审查 P2-17：带写入前世代号，计算期间若发生 clear（目录版本变化）则丢弃本次写入。
+            cache.put(bucketKey, key, items, props.getCacheSeconds() * 1000L, generation);
+            if (!override) {
+                saveRecords(userId, items);
+            }
+        }
         return items;
     }
 
     /**
-     * 目录年度校验：缓存结果依赖当年度专业目录与分数线数据，MAX(year) 变化即把全部分桶整体失效
-     * （全量化后每年 9~10 月目录发布、次年 3 月分数线公布都会触发）。按 catalogCheckSeconds 节流，<=0 每次校验。
+     * 统一目录版本校验（审查 P2-7 / P2-16）：专业字典与推荐缓存共用 {@link CatalogVersionService} 的版本
+     * （显式 bump 即时生效 + 数据库派生兜底），版本变化即把全部分桶整体失效。
+     * 读取侧按 catalogCheckSeconds 节流；<=0 时每次校验。
      */
     private void ensureCatalogFresh() {
-        long now = System.currentTimeMillis();
-        Integer cached = catalogYear;
-        if (cached != null && props.getCatalogCheckSeconds() > 0
-                && now - catalogCheckedAt < props.getCatalogCheckSeconds() * 1000L) {
+        long throttle = Math.max(0, props.getCatalogCheckSeconds()) * 1000L;
+        CatalogVersionService.Version v = catalogVersionService.current(throttle);
+        CatalogVersionService.Version prev = catalogVersion;
+        if (prev == null) {
+            catalogVersion = v;
             return;
         }
-        Integer latest = enrollmentMapper.latestCatalogYear();
-        catalogCheckedAt = now;
-        if (cached == null) {
-            catalogYear = latest;
-        } else if (!cached.equals(latest)) {
+        if (!prev.equals(v)) {
             RecommendCache.Stats before = cache.stats();
-            catalogYear = latest;
+            catalogVersion = v;
             cache.clear();
-            log.info("目录年度由 {} 变为 {}，推荐缓存已整体失效（清理前 {} 桶 / {} 条）",
-                    cached, latest, before.buckets(), before.entries());
+            log.info("目录版本由 {} 变为 {}，推荐缓存已整体失效（清理前 {} 桶 / {} 条 / 约 {} 字节）",
+                    prev, v, before.buckets(), before.entries(), before.bytes());
         }
     }
 
-    /** 缓存运行指标（管理端巡检用）：桶数、条目数、命中/未命中/淘汰计数、当前目录年度 */
+    /** 手动清空推荐缓存（测试/运维用）：清空分桶并递增世代号，累计计数保留 */
+    public void clearCache() {
+        cache.clear();
+    }
+
+    /** 缓存运行指标（管理端巡检用）：桶数、条目数、估算字节数、命中/未命中/淘汰/清理计数、当前目录版本 */
     public Map<String, Object> cacheStats() {
-        RecommendCache.Stats s = cache == null ? new RecommendCache.Stats(0, 0, 0, 0, 0) : cache.stats();
+        RecommendCache.Stats s = cache == null
+                ? new RecommendCache.Stats(0, 0, 0, 0, 0, 0, 0) : cache.stats();
+        CatalogVersionService.Version v = catalogVersion;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("buckets", s.buckets());
         m.put("entries", s.entries());
+        m.put("bytes", s.bytes());
         m.put("hits", s.hits());
         m.put("misses", s.misses());
         m.put("evictions", s.evictions());
+        m.put("clears", s.clears());
         m.put("maxPerBucket", props.getCacheMaxPerBucket());
         m.put("maxBuckets", props.getCacheMaxBuckets());
+        m.put("maxBytes", props.getCacheMaxBytes());
         m.put("scoreBand", props.getCacheScoreBand());
-        m.put("catalogYear", catalogYear);
+        m.put("catalogYear", v == null ? null : v.year());
+        m.put("catalogEpoch", v == null ? null : v.epoch());
+        m.put("enrollmentMaxId", v == null ? null : v.enrollmentMaxId());
+        m.put("admissionMaxId", v == null ? null : v.admissionMaxId());
         return m;
     }
 
@@ -255,16 +302,25 @@ public class RecommendService {
      * @param useEntropy  是否使用熵权法客观权重（false 时退化为纯 AHP 主观权重）
      */
     public List<Scored> rank(UserIntent intent, Set<Long> myFavs, boolean useCf, boolean useEntropy) {
-        // ---------- 1. 召回：内容过滤（SQL 侧按专业代码前缀过滤 + 同校同专业取最新年度 + LIMIT） ----------
-        String majorPrefix = intent != null && intent.getMajorCode() != null && intent.getMajorCode().length() >= 4
-                ? intent.getMajorCode().substring(0, 4) : null;
-        List<Candidate> candidates = dedup(enrollmentMapper.recallLatest(
-                majorPrefix == null ? "" : majorPrefix, props.getRecallLimit()));
-        if (candidates.isEmpty() && majorPrefix != null) {
-            // 放宽：按学科门类（前 2 位）召回
-            String gate = majorPrefix.substring(0, 2);
-            candidates = dedup(enrollmentMapper.recallLatest(gate, props.getRecallLimit()));
+        // ---------- 1. 召回：内容过滤（SQL 侧按专业代码前缀/门类过滤 + 每校取最匹配一行 + 哈希顺序截断） ----------
+        // 审查 P2-3：空前缀/短码不再对全表开窗（旧实现 majorPrefix=null 时执行 LIKE '%' 全表窗口），
+        // 非法代码直接短路返回空；仅 2 位门类代码直接走门类召回（每校一行，规模上界=院校数）。
+        // 审查 P2-1 / P2-4：每校只取最匹配一行（专业代码精确优先、目录年度优先、年度降序、全日制优先），
+        // 候选行数上界 = 院校总数，recall-limit 默认 1000 可覆盖全部院校；超出时按哈希顺序均匀截断。
+        String code = intent == null || intent.getMajorCode() == null ? "" : intent.getMajorCode().trim();
+        if (!code.matches("\\d{2,6}")) {
+            return List.of();
         }
+        Integer latestYear = enrollmentMapper.latestCatalogYear();
+        List<MajorEnrollment> recalled = List.of();
+        if (code.length() >= 4) {
+            recalled = enrollmentMapper.recallByPrefix(code.substring(0, 4), code, latestYear, props.getRecallLimit());
+        }
+        if (recalled.isEmpty()) {
+            // 放宽：按学科门类（前 2 位）召回（门类回退 / 2 位代码直接走此路径）
+            recalled = enrollmentMapper.recallByGate(code.substring(0, 2), latestYear, props.getRecallLimit());
+        }
+        List<Candidate> candidates = dedup(recalled);
         if (candidates.isEmpty()) {
             return List.of();
         }
@@ -454,10 +510,14 @@ public class RecommendService {
                 .toList();
     }
 
+    /**
+     * 每校保留一行（召回 SQL 已按 school_id 分区只返回 Top-1，这里仅做防御性去重）：
+     * 同一院校若出现多行，保留目录年度最新的一行。
+     */
     private List<Candidate> dedup(List<MajorEnrollment> list) {
-        Map<String, Candidate> map = new LinkedHashMap<>();
+        Map<Long, Candidate> map = new LinkedHashMap<>();
         for (MajorEnrollment e : list) {
-            String key = e.getSchoolId() + "@" + e.getMajorCode();
+            Long key = e.getSchoolId();
             Candidate exist = map.get(key);
             if (exist == null || e.getYear() > exist.enrollment.getYear()) {
                 map.put(key, new Candidate(e));
@@ -541,9 +601,59 @@ public class RecommendService {
         return items;
     }
 
-    /** 超时/异常降级：按近 N 年报考热度返回热门院校榜单（SQL 侧去重 + 按热度排序 + LIMIT） */
+    /**
+     * 超时/异常/饱和降级：返回热门院校榜单（审查 P2-2）。
+     *
+     * <p>降级路径的成本与目录总量脱钩：SQL 只限定当前目录年度 + 配置的热门门类（hotFallbackGates），
+     * 每校取热度最高的一行并 LIMIT topN×3；结果放本地短缓存（hotCacheSeconds，默认 60s），
+     * <b>不写入用户分桶缓存</b>（审查 P2-14）；并用独立单线程池 + 短超时（fallbackTimeoutMs）保护，
+     * 超时返回上一次的热门结果或空列表，不阻塞请求线程。</p>
+     */
     private List<RecommendItem> hotFallback() {
-        List<Candidate> candidates = dedup(enrollmentMapper.hotEnrollments(props.getRecallLimit()));
+        long now = System.currentTimeMillis();
+        long ttl = Math.max(0, props.getHotCacheSeconds()) * 1000L;
+        List<RecommendItem> cached = hotCache;
+        if (cached != null && ttl > 0 && now - hotCachedAt < ttl) {
+            return cached;
+        }
+        List<RecommendItem> built = null;
+        try {
+            Future<List<RecommendItem>> f = hotExecutor.submit(this::buildHotList);
+            built = f.get(Math.max(50, props.getFallbackTimeoutMs()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            log.warn("降级热门榜单查询超时（>{}ms），返回{}", props.getFallbackTimeoutMs(),
+                    cached != null ? "上一次热门榜单" : "空列表");
+            return cached != null ? cached : List.of();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return cached != null ? cached : List.of();
+        } catch (Exception e) {
+            log.warn("降级热门榜单查询失败（{}），返回{}", e.toString(),
+                    cached != null ? "上一次热门榜单" : "空列表");
+            return cached != null ? cached : List.of();
+        }
+        if (built != null && !built.isEmpty()) {
+            synchronized (hotLock) {
+                hotCache = built;
+                hotCachedAt = System.currentTimeMillis();
+            }
+            return built;
+        }
+        return cached != null ? cached : (built == null ? List.of() : built);
+    }
+
+    /** 构建热门院校榜单（仅当前目录年度 + 热门门类，SQL 侧每校取热度最高一行） */
+    private List<RecommendItem> buildHotList() {
+        Integer latestYear = enrollmentMapper.latestCatalogYear();
+        if (latestYear == null) {
+            return List.of();
+        }
+        List<String> gates = parseGates(props.getHotFallbackGates());
+        int fetch = Math.max(props.getTopN() * 3, 3);
+        List<Candidate> candidates = dedup(enrollmentMapper.hotEnrollments(latestYear, gates, fetch));
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
         Map<Long, SchoolInfo> schoolMap = schoolMapper.selectBatchIds(
                         candidates.stream().map(c -> c.enrollment.getSchoolId()).distinct().toList())
                 .stream().collect(Collectors.toMap(SchoolInfo::getId, s -> s));
@@ -576,10 +686,11 @@ public class RecommendService {
         scored.sort(Comparator.comparingDouble(Scored::finalScore).reversed());
         List<RecommendItem> items = new ArrayList<>();
         int topN = Math.min(props.getTopN(), scored.size());
+        String gateText = gates.isEmpty() ? "全部门类" : "热门门类 " + String.join("/", gates);
         for (int i = 0; i < topN; i++) {
             Scored s = scored.get(i);
             List<String> reasons = List.of(
-                    "降级说明：推荐服务繁忙（超过 " + props.getTimeoutMs() + "ms 未返回），已返回热门院校榜单",
+                    "降级说明：推荐服务繁忙或计算超时，已返回热门院校榜单（" + latestYear + " 年度，" + gateText + "）",
                     "热度依据：近 " + props.getRecentYears() + " 年平均报考约 " + s.applyAvg + " 人、录取约 " + s.actualAvg + " 人",
                     "分数参考：近 " + props.getRecentYears() + " 年复试线均值 " + (int) s.avgLine + " 分");
             items.add(new RecommendItem(s.school.getId(), s.school.getName(), s.school.getProvince(),
@@ -591,6 +702,21 @@ public class RecommendService {
                     null, null, null, null, null, true, reasons));
         }
         return items;
+    }
+
+    /** 解析逗号分隔的热门门类配置（仅保留 2 位数字门类代码，去重） */
+    private static List<String> parseGates(String csv) {
+        if (csv == null || csv.isBlank()) {
+            return List.of();
+        }
+        List<String> gates = new ArrayList<>();
+        for (String part : csv.split(",")) {
+            String g = part.trim();
+            if (g.matches("\\d{2}") && !gates.contains(g)) {
+                gates.add(g);
+            }
+        }
+        return gates;
     }
 
     /**
@@ -695,14 +821,19 @@ public class RecommendService {
         return reasons;
     }
 
-    private void saveRecords(Long userId, List<Scored> scored, List<RecommendItem> items) {
-        int topN = Math.min(props.getTopN(), Math.min(scored.size(), items.size()));
+    /** 按推荐结果落库（缓存命中与未命中均记录；试算与降级结果不落库），并清理超出保留条数的旧记录 */
+    private void saveRecords(Long userId, List<RecommendItem> items) {
+        int topN = Math.min(props.getTopN(), items.size());
         for (int i = 0; i < topN; i++) {
+            RecommendItem it = items.get(i);
+            if (it.degraded()) {
+                continue;
+            }
             RecommendRecord r = new RecommendRecord();
             r.setUserId(userId);
-            r.setSchoolId(items.get(i).schoolId());
-            r.setScore(items.get(i).score());
-            r.setReasons(String.join("｜", items.get(i).reasons()));
+            r.setSchoolId(it.schoolId());
+            r.setScore(it.score());
+            r.setReasons(String.join("｜", it.reasons()));
             r.setCreateTime(LocalDateTime.now());
             recommendMapper.insert(r);
         }
@@ -733,14 +864,18 @@ public class RecommendService {
                 .stream().map(UserBehavior::getSchoolId).collect(Collectors.toCollection(HashSet::new));
     }
 
-    private String cacheKey(Long userId, UserIntent intent, Set<Long> myFavs) {
-        String intentFp = (intent.getMajorCode() == null ? "" : intent.getMajorCode()) + "|"
+    /**
+     * 桶内精确指纹（审查 P2-17）：意向（专业/分数/地区/层次/科目）+ 收藏指纹，<b>不含 userId</b>。
+     * 相同意向与相同收藏的不同用户结果完全一致，可共享桶内条目；个性化差异已由意向与收藏指纹覆盖。
+     */
+    private String cacheKey(UserIntent intent, Set<Long> myFavs) {
+        String intentFp = (intent.getMajorCode() == null ? "" : intent.getMajorCode().trim()) + "|"
                 + (intent.getPredictScore() == null ? "" : intent.getPredictScore()) + "|"
                 + (intent.getTargetRegion() == null ? "" : intent.getTargetRegion()) + "|"
                 + (intent.getPreferLevel() == null ? "" : intent.getPreferLevel()) + "|"
                 + (intent.getExpectExam() == null ? "" : intent.getExpectExam());
         String favFp = myFavs.stream().sorted().map(String::valueOf).collect(Collectors.joining(","));
-        return userId + "|" + intentFp + "|" + favFp;
+        return intentFp + "|" + favFp;
     }
 
     /** 取近 N 年（输入须按年度升序） */
