@@ -124,14 +124,20 @@ mvn spring-boot:run -Dspring-boot.run.profiles=mysql
 ### 4. Docker 一键启动
 
 ```bash
-# JWT 密钥必填（compose 未检测到该变量会直接报错；仓库里的示例值已被服务端拒绝）
+# 必填：JWT 密钥（compose 未检测到会直接报错；仓库里的示例值已被服务端拒绝）
 export KAOYAN_JWT_SECRET="$(openssl rand -base64 48)"
+# 必填：root 口令（仅初始化/维护）与应用最小权限账号口令（后端实际连接使用）
 export MYSQL_ROOT_PASSWORD="改成你自己的强密码"
+export KAOYAN_DB_PASSWORD="应用账号强口令（不含单引号/反斜杠）"
 # 可选：指定初始管理员密码，不设置则随机生成并在 backend 日志中打印一次
 export KAOYAN_ADMIN_PASSWORD=""
 docker compose up -d --build
 # 前端 http://localhost  后端 http://localhost:8080
 ```
+
+- 后端不再使用 root：首次初始化由 `db/docker-init/zz-init-app-user.sh` 创建 `kaoyan` 账号（可用 `KAOYAN_DB_USER` 改名）并仅授予 `kaoyan.*` 的 `SELECT/INSERT/UPDATE/DELETE`；root 只负责建库、导入与维护。
+- 已有 `mysql-data` 数据卷时 `docker-entrypoint-initdb.d` 不会重跑：重放表结构用 `docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" < db/init-mysql.sql`；旧卷还没有应用账号时再执行一次：
+  `docker compose exec -T -e KAOYAN_DB_PASSWORD="$KAOYAN_DB_PASSWORD" mysql bash /docker-entrypoint-initdb.d/zz-init-app-user.sh`
 
 ### 5. 运行测试
 

@@ -1,13 +1,17 @@
 # 一键启动：MySQL 8 + 后端 + 前端（Nginx）
-# 使用前必须设置 KAOYAN_JWT_SECRET（未设置 compose 会直接报错）与 MYSQL_ROOT_PASSWORD
+# 使用前必须设置 KAOYAN_JWT_SECRET、MYSQL_ROOT_PASSWORD、KAOYAN_DB_PASSWORD（未设置 compose 会直接报错）
 services:
   mysql:
     image: mysql:8.0
     container_name: kaoyan-mysql
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-kaoyan123456}
+      # root 仅用于初始化/维护（建库、导入、DDL），不写入应用配置
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?必须设置 MYSQL_ROOT_PASSWORD（root 仅用于初始化/维护）}
       MYSQL_DATABASE: kaoyan
       TZ: Asia/Shanghai
+      # 应用最小权限账号：由 zz-init-app-user.sh 在首次初始化时创建并仅授予 kaoyan.* 的 DML
+      KAOYAN_DB_USER: ${KAOYAN_DB_USER:-kaoyan}
+      KAOYAN_DB_PASSWORD: ${KAOYAN_DB_PASSWORD:?必须设置 KAOYAN_DB_PASSWORD（应用账号口令）}
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     ports:
       - "3306:3306"
@@ -16,13 +20,19 @@ services:
       # 注意：/docker-entrypoint-initdb.d 只在数据卷【首次创建】时执行一次。
       # 已有数据卷升级（新增表/列/索引/种子版本/迁移脚本）时需手工重放：
       #   docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" < db/init-mysql.sql
-      # 该脚本可重复执行（DDL 幂等、种子 INSERT IGNORE、迁移幂等并在 sys_migration 记录）。
+      # 已有数据卷若还没有应用账号，再执行一次账号初始化脚本：
+      #   docker compose exec -T -e KAOYAN_DB_PASSWORD="$KAOYAN_DB_PASSWORD" mysql \
+      #     bash /docker-entrypoint-initdb.d/zz-init-app-user.sh
+      # init-mysql.sql 可重复执行（DDL 幂等、种子 INSERT IGNORE、迁移幂等并在 sys_migration 记录）。
       - ./db/init-mysql.sql:/docker-entrypoint-initdb.d/init-mysql.sql:ro
+      - ./db/docker-init/zz-init-app-user.sh:/docker-entrypoint-initdb.d/zz-init-app-user.sh:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
       timeout: 5s
       retries: 10
+      # 首次初始化包含建表/种子导入/应用账号脚本，给足启动缓冲，避免后端早于初始化完成连接失败
+      start_period: 30s
 
   backend:
     build: ./backend
@@ -33,8 +43,9 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: mysql
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/kaoyan?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_unicode_ci&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-kaoyan123456}
+      # 应用使用最小权限账号（非 root）：仅 kaoyan.* 的 SELECT/INSERT/UPDATE/DELETE
+      SPRING_DATASOURCE_USERNAME: ${KAOYAN_DB_USER:-kaoyan}
+      SPRING_DATASOURCE_PASSWORD: ${KAOYAN_DB_PASSWORD:?必须设置 KAOYAN_DB_PASSWORD（应用账号口令）}
       KAOYAN_JWT_SECRET: ${KAOYAN_JWT_SECRET:?必须设置 KAOYAN_JWT_SECRET（至少 32 字节随机字符串），未设置则拒绝启动}
       KAOYAN_CORS_ORIGINS: ${KAOYAN_CORS_ORIGINS:-http://localhost:80,http://localhost:5173}
       # 初始账号密码：留空则随机生成，只在 backend 启动日志打印一次
