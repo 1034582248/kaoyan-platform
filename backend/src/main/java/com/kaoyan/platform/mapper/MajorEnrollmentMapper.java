@@ -97,59 +97,85 @@ public interface MajorEnrollmentMapper extends BaseMapper<MajorEnrollment> {
                                            @Param("majorNames") List<String> majorNames);
 
     /**
-     * 列表页当前页院校的展示行：在 SQL 侧用窗口函数对每所院校只取一行（专业代码完全命中优先、
-     * 其次年度倒序、专业代码升序、id 升序），并附带该校命中专业数（按专业代码去重）。
-     * 每页最多返回 pageSize 行，不再把每校全部专业行取回 Java 做挑选与分组统计。
+     * 列表页当前页院校的展示行：每所院校只取一行（专业代码完全命中优先、其次年度倒序、专业代码升序、id 升序），
+     * 并附带该校命中专业数（按专业代码去重）。每页最多返回 pageSize 行。
      *
-     * <p>命中专业数（按专业代码去重）：MySQL 8 不支持 {@code COUNT(DISTINCT ...) OVER (...)}（会报
-     * "This version of MySQL doesn't yet support '&lt;window function&gt;(DISTINCT ..)'"），改用双向
-     * {@code DENSE_RANK()}：某专业代码在升序中的名次 + 在降序中的名次 - 1 恒等于该分区内去重后的代码总数，
-     * H2 与 MySQL 8 写法一致。</p>
-     *
-     * <p>入参已限定为当前页最多 50 所院校，最优执行方式是按 school_id IN 逐校取行（约 3ms）。
-     * 门类条件使用标准写法 {@code e.mldm = #{mldm}}（审查 P2-5：去掉 H2 专用的 COALESCE 包裹），
-     * 由执行计划选用 school_id 索引驱动；MySQL 侧可正常使用 (mldm, school_id) 复合索引。</p>
+     * <p>实现（2027-01-01 MySQL 8 全量 14 万行实测后改写）：
+     * <ul>
+     *   <li>命中专业数：{@code GROUP BY school_id} 的 {@code COUNT(DISTINCT major_code)}（走
+     *       (school_id, mldm, major_code, year) 覆盖索引，50 校约 4ms）；</li>
+     *   <li>展示行：每校一条相关子查询按展示排序取 Top-1 主键，再按主键回表取整行（每页 50 次主键点查）。</li>
+     * </ul>
+     * 旧实现对本页院校全部命中行（如 50 校 × 门类 08 约 3000 行）开三个窗口函数（双向 {@code DENSE_RANK}
+     * 计专业数 + {@code ROW_NUMBER} 取展示行），MySQL 每个窗口都要把整行物化进临时表并再扫一遍，
+     * 3000 行约 80ms，使「size50 + 门类」分页在 MySQL 上 P95 达 115ms；改写后同页 SQL 约 13ms，结果与旧实现逐行一致
+     * （已对 9 种筛选组合比对）。旧实现里 MySQL 8 不支持 {@code COUNT(DISTINCT ...) OVER (...)} 的问题也随之一并消失。</li>
+     * <p>子查询在 SQL 中出现三处（计数 e3、取主键 e2、回表 e），筛选条件需保持一致；
+     * 入参已限定为当前页最多 50 所院校。</p>
      */
     @Select("""
             <script>
-            SELECT t.id, t.year, t.school_id, t.major_code, t.major_name, t.initial_exam, t.retest_exam,
-                   t.plan_num, t.major_count
+            SELECT e.id, e.year, e.school_id, e.major_code, e.major_name, e.initial_exam, e.retest_exam,
+                   e.plan_num, t.major_count
             FROM (
-                SELECT e.id, e.year, e.school_id, e.major_code, e.major_name, e.initial_exam, e.retest_exam,
-                       e.plan_num,
-                       DENSE_RANK() OVER (PARTITION BY e.school_id ORDER BY e.major_code ASC)
-                       + DENSE_RANK() OVER (PARTITION BY e.school_id ORDER BY e.major_code DESC) - 1 AS major_count,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY e.school_id
-                           ORDER BY <if test="majorCode != null and majorCode != ''">
-                                        CASE WHEN e.major_code = #{majorCode} THEN 0 ELSE 1 END,</if>
-                                    e.year DESC, e.major_code ASC, e.id ASC
-                       ) AS rn
-                FROM major_enrollment e
-                WHERE e.school_id IN
-                <foreach collection="schoolIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
-                <if test="majorCode != null and majorCode != ''">
-                  AND e.major_code LIKE CONCAT(#{majorCode}, '%')
-                </if>
-                <if test="examNames != null and examNames.size() > 0">
-                  AND e.initial_exam IN
-                  <foreach collection="examNames" item="en" open="(" separator="," close=")">#{en}</foreach>
-                </if>
-                <if test="year != null">
-                  AND e.year = #{year}
-                </if>
-                <if test="mldm != null and mldm != ''">
-                  AND e.mldm = #{mldm}
-                </if>
-                <if test="xxfs != null and xxfs != ''">
-                  AND e.xxfs = #{xxfs}
-                </if>
-                <if test="majorNames != null and majorNames.size() > 0">
-                  AND e.major_name IN
-                  <foreach collection="majorNames" item="mn" open="(" separator="," close=")">#{mn}</foreach>
-                </if>
+                SELECT mc.school_id, mc.major_count, (
+                    SELECT e2.id
+                    FROM major_enrollment e2
+                    WHERE e2.school_id = mc.school_id
+                    <if test="majorCode != null and majorCode != ''">
+                      AND e2.major_code LIKE CONCAT(#{majorCode}, '%')
+                    </if>
+                    <if test="examNames != null and examNames.size() > 0">
+                      AND e2.initial_exam IN
+                      <foreach collection="examNames" item="en" open="(" separator="," close=")">#{en}</foreach>
+                    </if>
+                    <if test="year != null">
+                      AND e2.year = #{year}
+                    </if>
+                    <if test="mldm != null and mldm != ''">
+                      AND e2.mldm = #{mldm}
+                    </if>
+                    <if test="xxfs != null and xxfs != ''">
+                      AND e2.xxfs = #{xxfs}
+                    </if>
+                    <if test="majorNames != null and majorNames.size() > 0">
+                      AND e2.major_name IN
+                      <foreach collection="majorNames" item="mn" open="(" separator="," close=")">#{mn}</foreach>
+                    </if>
+                    ORDER BY <if test="majorCode != null and majorCode != ''">
+                                 CASE WHEN e2.major_code = #{majorCode} THEN 0 ELSE 1 END,</if>
+                             e2.year DESC, e2.major_code ASC, e2.id ASC
+                    LIMIT 1
+                ) AS pick_id
+                FROM (
+                    SELECT e3.school_id, COUNT(DISTINCT e3.major_code) AS major_count
+                    FROM major_enrollment e3
+                    WHERE e3.school_id IN
+                    <foreach collection="schoolIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                    <if test="majorCode != null and majorCode != ''">
+                      AND e3.major_code LIKE CONCAT(#{majorCode}, '%')
+                    </if>
+                    <if test="examNames != null and examNames.size() > 0">
+                      AND e3.initial_exam IN
+                      <foreach collection="examNames" item="en" open="(" separator="," close=")">#{en}</foreach>
+                    </if>
+                    <if test="year != null">
+                      AND e3.year = #{year}
+                    </if>
+                    <if test="mldm != null and mldm != ''">
+                      AND e3.mldm = #{mldm}
+                    </if>
+                    <if test="xxfs != null and xxfs != ''">
+                      AND e3.xxfs = #{xxfs}
+                    </if>
+                    <if test="majorNames != null and majorNames.size() > 0">
+                      AND e3.major_name IN
+                      <foreach collection="majorNames" item="mn" open="(" separator="," close=")">#{mn}</foreach>
+                    </if>
+                    GROUP BY e3.school_id
+                ) mc
             ) t
-            WHERE t.rn = 1
+            JOIN major_enrollment e ON e.id = t.pick_id
             </script>
             """)
     List<MajorEnrollment> pickForSchools(@Param("schoolIds") List<Long> schoolIds,

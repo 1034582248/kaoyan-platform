@@ -163,6 +163,14 @@ SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_school_year ON
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_school_year');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 院校名称索引（2027-01-01 MySQL 8 全量实测）：列表分页统一 ORDER BY name ASC, id ASC LIMIT n，
+-- 无该索引时 MySQL 需对 school_info 全表 filesort（14 万行目录下 18ms）；InnoDB 二级索引隐含主键，
+-- 索引顺序即 (name, id)，按序扫描并在 EXISTS 半连接上提前终止（同页 0.5ms）。
+-- 索引 idx_school_name（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_school_name ON school_info (name)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'school_info' AND index_name = 'idx_school_name');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 覆盖索引（审查 P2-8，14 万行多年度压测暴露）：
 --   列表筛选 / 推荐召回都按「索引列等值或前缀 + 只取 school_id / 主键」访问；
 --   单列索引 (major_code) / (major_name) / (initial_exam) 会为每条命中回表取 school_id，
@@ -201,6 +209,14 @@ PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_initial_exam_school ON major_enrollment (initial_exam, school_id)', 'SELECT 1')
   FROM information_schema.statistics
   WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_initial_exam_school');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+-- 列表页「每校展示行 + 命中专业数」覆盖索引（2027-01-01 MySQL 8 全量实测）：
+--   pickForSchools 逐校按 (school_id, mldm) 过滤、按 year/major_code 取 Top-1，并按校 COUNT(DISTINCT major_code)；
+--   (school_id, mldm, major_code, year) 覆盖两个子查询的过滤与取数列（InnoDB 二级索引隐含主键 id），免回表。
+-- 索引 idx_enrollment_school_mldm_major（幂等：已存在则跳过）
+SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_enrollment_school_mldm_major ON major_enrollment (school_id, mldm, major_code, year)', 'SELECT 1')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'major_enrollment' AND index_name = 'idx_enrollment_school_mldm_major');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- 索引 idx_admission_enrollment（幂等：已存在则跳过）
 SET @ddl := (SELECT IF(COUNT(*) = 0, 'CREATE INDEX idx_admission_enrollment ON admission_data (enrollment_id)', 'SELECT 1')

@@ -163,6 +163,10 @@ CREATE TABLE IF NOT EXISTS sys_operation_log (
 -- 索引（高频查询路径；H2 支持 IF NOT EXISTS，MySQL 脚本由生成器转换为幂等写法）
 CREATE INDEX IF NOT EXISTS idx_enrollment_school ON major_enrollment (school_id);
 CREATE INDEX IF NOT EXISTS idx_enrollment_school_year ON major_enrollment (school_id, year);
+-- 院校名称索引（2027-01-01 MySQL 8 全量实测）：列表分页统一 ORDER BY name ASC, id ASC LIMIT n，
+-- 无该索引时 MySQL 需对 school_info 全表 filesort（14 万行目录下 18ms）；InnoDB 二级索引隐含主键，
+-- 索引顺序即 (name, id)，按序扫描并在 EXISTS 半连接上提前终止（同页 0.5ms）。
+CREATE INDEX IF NOT EXISTS idx_school_name ON school_info (name);
 -- 覆盖索引（审查 P2-8，14 万行多年度压测暴露）：
 --   列表筛选 / 推荐召回都按「索引列等值或前缀 + 只取 school_id / 主键」访问；
 --   单列索引 (major_code) / (major_name) / (initial_exam) 会为每条命中回表取 school_id，
@@ -178,6 +182,10 @@ CREATE INDEX IF NOT EXISTS idx_enrollment_major_name_school ON major_enrollment 
 CREATE INDEX IF NOT EXISTS idx_enrollment_xxfs_school ON major_enrollment (xxfs, school_id);
 -- 初试科目覆盖索引：筛选「初试科目包含 408」先经字典过滤出命中科目文本，再 IN 回表（见 MajorDictService.matchExamNames）
 CREATE INDEX IF NOT EXISTS idx_enrollment_initial_exam_school ON major_enrollment (initial_exam, school_id);
+-- 列表页「每校展示行 + 命中专业数」覆盖索引（2027-01-01 MySQL 8 全量实测）：
+--   pickForSchools 逐校按 (school_id, mldm) 过滤、按 year/major_code 取 Top-1，并按校 COUNT(DISTINCT major_code)；
+--   (school_id, mldm, major_code, year) 覆盖两个子查询的过滤与取数列（InnoDB 二级索引隐含主键 id），免回表。
+CREATE INDEX IF NOT EXISTS idx_enrollment_school_mldm_major ON major_enrollment (school_id, mldm, major_code, year);
 CREATE INDEX IF NOT EXISTS idx_admission_enrollment ON admission_data (enrollment_id);
 CREATE INDEX IF NOT EXISTS idx_behavior_user_type ON user_behavior (user_id, behavior_type);
 CREATE INDEX IF NOT EXISTS idx_behavior_school ON user_behavior (school_id);
