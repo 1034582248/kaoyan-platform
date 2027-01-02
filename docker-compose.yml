@@ -47,7 +47,7 @@ services:
       SPRING_DATASOURCE_USERNAME: ${KAOYAN_DB_USER:-kaoyan}
       SPRING_DATASOURCE_PASSWORD: ${KAOYAN_DB_PASSWORD:?必须设置 KAOYAN_DB_PASSWORD（应用账号口令）}
       KAOYAN_JWT_SECRET: ${KAOYAN_JWT_SECRET:?必须设置 KAOYAN_JWT_SECRET（至少 32 字节随机字符串），未设置则拒绝启动}
-      KAOYAN_CORS_ORIGINS: ${KAOYAN_CORS_ORIGINS:-http://localhost:80,http://localhost:5173}
+      KAOYAN_CORS_ORIGINS: ${KAOYAN_CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:5173}
       # 初始账号密码：留空则随机生成，只在 backend 启动日志打印一次
       KAOYAN_ADMIN_PASSWORD: ${KAOYAN_ADMIN_PASSWORD:-}
       KAOYAN_DEMO_PASSWORD: ${KAOYAN_DEMO_PASSWORD:-}
