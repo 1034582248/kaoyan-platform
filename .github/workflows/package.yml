@@ -1,0 +1,41 @@
+# 打包工作流：mvn package（跳过测试，测试由 CI 覆盖）+ 上传可部署 jar
+# 触发：push 到 main 且 backend 有变更，或手动 workflow_dispatch
+name: Package
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**']
+  workflow_dispatch:
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-jar:
+    name: Build deployable jar
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build jar (skip tests)
+        run: mvn -B -ntp package -DskipTests
+
+      - name: Upload deployable jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaoyan-platform-jar
+          path: backend/target/kaoyan-platform-1.0.0.jar
+          if-no-files-found: error
+          retention-days: 30
