@@ -210,6 +210,15 @@ SKIP_NPM_CI=1 bash scripts/ci.sh
 | GET | /api/admin/recommend/eval · /ablation | 离线评测 / 消融实验 |
 | GET | /api/admin/logs | 操作日志 |
 
+## 数据采集（研招网目录爬虫）
+
+`scripts/crawler/` 提供研招网硕士专业目录的抓取与校验工具（Node.js ≥ 18，无第三方依赖）：
+
+- `crawl-zsml-full.mjs`：按学校 × 门类抓专业列表与方向，产出标准化 JSON 供 `db/load-enrollments.py` 导入。支持匿名分区模式（自动维度拆分 + 逐码枚举回补）与登录 Cookie 模式（翻页直取）；断点续爬、限流退避、STOP 停批保护。
+- `analyze-zsml-truncation.mjs`：截断率统计（行级 / 专业级 / 方向级，按门类与学校分布）。
+
+用法、参数与限速经验详见 [scripts/crawler/README.md](scripts/crawler/README.md)。
+
 ## 数据口径约定
 
 - 招生信息唯一口径：**招生年度 + 培养单位 + 专业代码**（录入/修改/导入均做唯一性校验）；
@@ -241,6 +250,9 @@ kaoyan-platform/
 │   └── src/
 │       ├── views/          # 登录/注册/首页/院校/意向/推荐/对比/个人中心 + 6 个管理端页面
 │       ├── layout/ router/ store/ api/
+├── scripts/
+│   ├── ci.sh               # CI 统一入口（后端测试 + 前端 build）
+│   └── crawler/            # 研招网目录爬虫（crawl-zsml-full.mjs 等，详见该目录 README）
 ├── db/
 │   ├── init-mysql.sql      # MySQL 建库脚本（由 gen-mysql.py 生成）
 │   ├── gen-mysql.py        # 从 schema.sql / seed-base.sql / seed-biz.sql / migrations/*.sql 生成 MySQL 脚本
